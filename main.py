@@ -229,6 +229,7 @@ class OmegaBatchApp:
         self._conveyor_permissive_start_time = 0
         self._conveyor_feedback_alarm_active = False
         self.panel_bypass_mode = False
+        self.last_stop_btn_state = False
         
         # Kompatibilitas Legacy
         self.scanner_ip = self.scanner1_ip 
@@ -927,13 +928,6 @@ class OmegaBatchApp:
             self.root.bell()
         except Exception:
             pass
-
-        # Fail-Safe Interlock: Jika hardware putus saat sedang cetak batch, jeda produksi dan matikan izin konveyor
-        if getattr(self, 'is_printing', False) and not getattr(self, 'pause_requested', False):
-            self.pause_requested = True
-            self.log_msg(f"[FAIL-SAFE HARDWARE] Perangkat {device_type} terputus saat cetak! Batch di-PAUSE otomatis & konveyor STOP.")
-            self._sync_pause_button_ui()
-            self._sync_conveyor_permissive()
 
         # Identifikasi perangkat
         if device_type == "printer":
@@ -2946,7 +2940,7 @@ class OmegaBatchApp:
                 prev_status = getattr(self, 'printer_connected', False)
                 self.printer_connected = False
                 self.update_hardware_indicators()
-                if prev_status and not getattr(self, '_manual_disconnect_printer', False):
+                if prev_status and not getattr(self, '_manual_disconnect_printer', False) and not getattr(self, 'is_printing', False):
                     self.root.after(0, lambda: self.show_hardware_alarm_popup("printer"))
             return None
         return reply
@@ -3087,6 +3081,10 @@ class OmegaBatchApp:
             if not self.is_simulation.get():
                 self.send_and_read("STOP")
         else:
+            if getattr(self, 'last_stop_btn_state', False):
+                self.log_msg("⚠️ [PERINGATAN] Tombol Stop fisik di panel PLC masih aktif (DI 4 ON). Lepaskan tombol sebelum melanjutkan.")
+                messagebox.showwarning("Tombol Stop Aktif", "Tombol Stop pada panel PLC masih dalam posisi tertekan!\nLepaskan tombol terlebih dahulu untuk melanjutkan.", parent=self.root)
+                return
             self.pause_requested = False
             self.log_msg("-> [RESUME] Melanjutkan pengiriman batch printing...")
             if not self.is_simulation.get():
@@ -3157,20 +3155,15 @@ class OmegaBatchApp:
                     except Exception as e:
                         print(f"Error removing unprinted coupons on STOP: {e}")
 
-                # 2. Kirim sinyal STOP, CLR, RESET|2 dan STANDBY ke printer di background thread
+                # 2. Kirim sinyal STOP -> CLR -> RESET|2 ke printer di background thread (Pola ver3.0 tanpa dummy STANDBY)
                 def _do_stop_and_purge():
                     try:
-                        self.send_and_read("STOP\r\n")
+                        self.send_and_read("STOP")
                         time.sleep(0.3)
-                        self.send_and_read("CLR\r\n")
+                        self.send_and_read("CLR")
                         time.sleep(0.3)
-                        self.send_and_read("RESET|2\r\n")
-                        time.sleep(0.3)
-                        standby_payload = "MFD|SKU01:STANDBY|QRC02:QR Selesai|MAT03:xxxxxxxxx\r\n"
-                        self.send_and_read(standby_payload)
-                        time.sleep(0.3)
-                        self.send_and_read("STOP\r\n")
-                        self.log_msg("-> [PRINTER] Memory printer dibersihkan (CLR + RESET|2) dan tampilan disetel ke STANDBY.")
+                        self.send_and_read("RESET|2")
+                        self.log_msg("-> [PRINTER] Memory printer dibersihkan (STOP -> CLR -> RESET|2).")
                     except Exception as e:
                         self.log_msg(f"-> [PRINTER WARNING] Gagal purge buffer printer: {e}")
                 threading.Thread(target=_do_stop_and_purge, daemon=True).start()
@@ -3345,10 +3338,7 @@ class OmegaBatchApp:
                 time.sleep(0.4) # Jeda antar-cetak terkontrol
 
             if not getattr(self, 'stop_requested', False):
-                self.log_msg("-> Semua antrean masuk. Mengatur Layar Printer ke Tampilan COMPLETE...")
-                complete_payload = "MFD|SKU01:COMPLETE|QRC02:QR Selesai|MAT03:xxxxxxxxx\r\n"
-                self.send_and_read(complete_payload)
-                self.log_msg("INFO: Menunggu proses Scan/Judgement selesai...")
+                self.log_msg("-> Semua data antrean telah dikirim ke printer. Menunggu proses Scan & Judgement selesai...")
 
                 # Di mode simulasi auto-scan, selesaikan sisa kardus di lintasan sampai antrean tuntas
                 if self.check_is_simulation() and self.check_is_auto_judge_sim():
@@ -4081,14 +4071,12 @@ class OmegaBatchApp:
 
                     # --- STOP & CLR SETELAH HISTORY TERSIMPAN DI BACKGROUND ---
                     def _printer_cleanup():
-                        self.log_msg("-> Membersihkan memory/cache (CLR)...")
-                        self.send_and_read("CLR")
-                        time.sleep(0.5)
-                        self.log_msg("-> Mengatur Layar Printer ke Tampilan Siaga (STANDBY)...")
-                        standby_payload = "MFD|SKU01:STANDBY|QRC02:QR Selesai|MAT03:xxxxxxxxx\r\n"
-                        self.send_and_read(standby_payload)
-                        self.log_msg("-> Mematikan Mode Print (STOP)...")
+                        self.log_msg("-> Mematikan Mode Print & Membersihkan memory printer (STOP -> CLR -> RESET|2)...")
                         self.send_and_read("STOP")
+                        time.sleep(0.3)
+                        self.send_and_read("CLR")
+                        time.sleep(0.3)
+                        self.send_and_read("RESET|2")
                     threading.Thread(target=_printer_cleanup, daemon=True).start()
 
                     messagebox.showinfo("Report Tersimpan", "History telah disimpan di tab Print History.", parent=self.root)
@@ -4684,7 +4672,6 @@ class OmegaBatchApp:
                         getattr(self, 'consecutive_ng_count', 0) >= 3 or
                         getattr(self, 'modbus_alarm_active', False) or
                         getattr(self, 'interlock_alarm_active', False) or
-                        getattr(self, '_conveyor_feedback_alarm_active', False) or
                         hw_disconnected
                     )
                     is_paused = bool(
@@ -4831,23 +4818,21 @@ class OmegaBatchApp:
             self.log_msg("[INTERLOCK PULIH] Tekanan Angin / E-Stop kembali normal (DI 3 ON).")
             self._sync_conveyor_permissive()
 
-        # 3. Pengecekan Feedback Fisik Motor Konveyor (DI 4)
+        # 3. Pengecekan Stop Signal Fisik Panel PLC (DI 4)
+        # Ketika operator menekan tombol STOP fisik pada panel PLC (DI 4 = 1 / HIGH) -> sistem di app PAUSE
         if len(di_bits) > 4:
-            is_conveyor_moving = di_bits[4]
-            if (not is_bypass and 
-                getattr(self, '_last_conveyor_permissive', False) and 
-                getattr(self, 'is_printing', False) and 
-                not self.is_simulation.get()):
-                perm_time = getattr(self, '_conveyor_permissive_start_time', 0)
-                if perm_time > 0 and (time.time() - perm_time) > 2.5 and not is_conveyor_moving:
-                    if not getattr(self, '_conveyor_feedback_alarm_active', False):
-                        self._conveyor_feedback_alarm_active = True
-                        self.log_msg("[ALARM KONVEYOR] Motor konveyor fisik terhenti/trip (DI 4 OFF)! Batch di-PAUSE otomatis.")
-                        self.pause_requested = True
-                        self._sync_pause_button_ui()
-                        self._sync_conveyor_permissive()
-            elif is_conveyor_moving or is_bypass:
-                self._conveyor_feedback_alarm_active = False
+            is_stop_btn_active = bool(di_bits[4])
+            prev_stop_btn = getattr(self, 'last_stop_btn_state', False)
+            if is_stop_btn_active and not prev_stop_btn:
+                # Rising edge: tombol stop baru saja ditekan
+                if getattr(self, 'is_printing', False) and not getattr(self, 'pause_requested', False):
+                    self.pause_requested = True
+                    self.log_msg("-> [PANEL FISIK PLC] Tombol STOP ditekan (DI 4 ON)! Sistem di-PAUSE otomatis & Konveyor STOP.")
+                    self._sync_pause_button_ui()
+                    self._sync_conveyor_permissive()
+                elif getattr(self, 'is_printing', False) and getattr(self, 'pause_requested', False):
+                    self.log_msg("-> [PANEL FISIK PLC] Tombol STOP ditekan (Sistem sudah dalam kondisi PAUSE).")
+            self.last_stop_btn_state = is_stop_btn_active
 
         # 4. Deteksi Trailing Edge Sensor Scanner (DI 1: True -> False / "Sudah tidak terdeteksi")
         # Menandakan ekor kardus 60 cm baru saja lepas dari area scanner
@@ -4898,8 +4883,11 @@ class OmegaBatchApp:
             elif i == 3:
                 # Emergency: High=Abu-abu (Standby/Normal), Low=Merah (E-Stop Aktif/Tertekan)
                 color = "grey" if di_bits[i] else "#ef4444"
+            elif i == 4:
+                # Stop Signal: High=Merah (Stop Ditekan), Low=Abu-abu (Standby/Normal)
+                color = "#ef4444" if di_bits[i] else "grey"
             else:
-                # Sensor & Conveyor Status: High=Hijau, Low=Abu-abu
+                # Sensor: High=Hijau, Low=Abu-abu
                 color = "#00ff00" if di_bits[i] else "grey"
             self.di_leds[i].config(bg=color)
 

@@ -83,37 +83,51 @@ class TestModbusInterlock(unittest.TestCase):
         self.assertTrue(self.app.pause_requested)
         self.assertFalse(self.app.evaluate_conveyor_permissive())
 
-    def test_conveyor_feedback_trip_auto_pauses(self):
-        """Jika konveyor diberi izin jalan tapi motor mati/trip (DI 4 = False) setelah 2.5s, sistem otomatis PAUSE"""
+    def test_stop_button_di4_pressed_auto_pauses(self):
+        """Ketika tombol STOP fisik panel PLC ditekan (DI 4 = True / HIGH), sistem otomatis PAUSE & izin konveyor mati"""
         self.app.is_printing = True
         self.app.pause_requested = False
+        self.app.stop_requested = False
+        self.app.interlock_alarm_active = False
+        self.app.modbus_alarm_active = False
+        self.app.cascade_warning_active = False
+        self.app._active_alarm_dialogs = {}
+        self.app.printer_connected = True
+        self.app.is_listening1 = True
+        self.app.is_listening2 = True
         self.app.is_simulation.set(False)
-        self.app._last_conveyor_permissive = True
-        self.app._conveyor_permissive_start_time = time.time() - 3.0 # Sudah lewat 3 detik
+        self.app.last_stop_btn_state = False
 
-        # DI: [DI0=0, DI1=0, DI2=0, DI3=1, DI4=0 (Motor tidak berputar)]
+        # DI: [DI0=0, DI1=0, DI2=0, DI3=1 (Safety OK), DI4=1 (Tombol Stop Ditekan)]
+        di_bits = [False, False, False, True, True]
+        self.app._process_di_signals(di_bits)
+
+        self.assertTrue(self.app.last_stop_btn_state)
+        self.assertTrue(self.app.pause_requested)
+        self.assertFalse(self.app.evaluate_conveyor_permissive())
+
+    def test_stop_button_di4_idle_does_not_pause(self):
+        """Ketika tombol STOP fisik panel tidak ditekan (DI 4 = False / LOW), sistem tetap RUNNING normal"""
+        self.app.is_printing = True
+        self.app.pause_requested = False
+        self.app.stop_requested = False
+        self.app.interlock_alarm_active = False
+        self.app.modbus_alarm_active = False
+        self.app.cascade_warning_active = False
+        self.app._active_alarm_dialogs = {}
+        self.app.printer_connected = True
+        self.app.is_listening1 = True
+        self.app.is_listening2 = True
+        self.app.is_simulation.set(False)
+        self.app.last_stop_btn_state = False
+
+        # DI: [DI0=0, DI1=0, DI2=0, DI3=1 (Safety OK), DI4=0 (Stop Standby/Normal)]
         di_bits = [False, False, False, True, False]
         self.app._process_di_signals(di_bits)
 
-        self.assertTrue(self.app._conveyor_feedback_alarm_active)
-        self.assertTrue(self.app.pause_requested)
-
-    def test_panel_bypass_mode_suppresses_feedback_trip(self):
-        """Saat Selector Switch di posisi BYPASS / MANUAL (DI 5 = True), software tidak memicu alarm feedback trip"""
-        self.app.is_printing = True
-        self.app.pause_requested = False
-        self.app.is_simulation.set(False)
-        self.app._last_conveyor_permissive = True
-        self.app._conveyor_permissive_start_time = time.time() - 3.0
-        self.app.panel_bypass_mode = False
-
-        # DI: [DI0=0, DI1=0, DI2=0, DI3=1, DI4=0 (Motor off), DI5=1 (Bypass Active)]
-        di_bits = [False, False, False, True, False, True]
-        self.app._process_di_signals(di_bits)
-
-        self.assertTrue(self.app.panel_bypass_mode)
-        self.assertFalse(getattr(self.app, '_conveyor_feedback_alarm_active', False))
+        self.assertFalse(self.app.last_stop_btn_state)
         self.assertFalse(self.app.pause_requested)
+        self.assertTrue(self.app.evaluate_conveyor_permissive())
 
     def test_modbus_controller_padding_fallback(self):
         """Memastikan driver modbus_io mengisi bit default saat slave hanya mengembalikan 4 bit"""
