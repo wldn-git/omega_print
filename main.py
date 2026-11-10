@@ -3338,7 +3338,10 @@ class OmegaBatchApp:
                 time.sleep(0.4) # Jeda antar-cetak terkontrol
 
             if not getattr(self, 'stop_requested', False):
-                self.log_msg("-> Semua data antrean telah dikirim ke printer. Menunggu proses Scan & Judgement selesai...")
+                self.log_msg("-> Semua antrean masuk. Mengatur Layar Printer ke Tampilan COMPLETE...")
+                complete_payload = "MFD|SKU01:COMPLETE|QRC02:Semua QR Terkirim|MAT03:xxxxxxxxx\r\n"
+                self.send_and_read(complete_payload)
+                self.log_msg("INFO: Menunggu proses Scan/Judgement selesai...")
 
                 # Di mode simulasi auto-scan, selesaikan sisa kardus di lintasan sampai antrean tuntas
                 if self.check_is_simulation() and self.check_is_auto_judge_sim():

@@ -93,8 +93,8 @@ class TestVer4Features(unittest.TestCase):
         self.assertTrue(bool(self.app.card_sim.winfo_manager()))
         self.assertEqual(self.app.lbl_user_badge.cget("text"), "DEVELOPER: Dev")
 
-    def test_06_printer_protocol_crlf_enforcement(self):
-        """Verifikasi OmegaPrinter secara otomatis menambahkan CRLF jika belum ada"""
+    def test_06_printer_protocol_ver3_compatibility(self):
+        """Verifikasi OmegaPrinter mempertahankan protokol raw stream ver3.0 tanpa penambahan CRLF liar"""
         printer = OmegaPrinter()
         mock_sock = MagicMock()
         printer.sock = mock_sock
@@ -104,13 +104,13 @@ class TestVer4Features(unittest.TestCase):
 
         mock_sock.recv.return_value = b"OK\r\n"
         reply = printer.send_and_read("127.0.0.1", 6008, "STOP")
-        mock_sock.sendall.assert_called_with(b"STOP\r\n")
+        mock_sock.sendall.assert_called_with(b"STOP")
 
-        reply = printer.send_and_read("127.0.0.1", 6008, "CLR\n")
-        mock_sock.sendall.assert_called_with(b"CLR\r\n")
+        reply = printer.send_and_read("127.0.0.1", 6008, "CLR")
+        mock_sock.sendall.assert_called_with(b"CLR")
 
-        reply = printer.send_and_read("127.0.0.1", 6008, "RESET|2\r\n")
-        mock_sock.sendall.assert_called_with(b"RESET|2\r\n")
+        reply = printer.send_and_read("127.0.0.1", 6008, "RESET|2")
+        mock_sock.sendall.assert_called_with(b"RESET|2")
 
     def test_07_stop_batch_print_clears_queue_and_resets_unprinted_items(self):
         """Verifikasi STOP batch membersihkan antrean, mereset item belum tercetak ke Siap Cetak, dan purge printer"""

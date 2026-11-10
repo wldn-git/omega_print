@@ -38,74 +38,58 @@ class OmegaPrinter:
 
         if self.sock is None:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-            if hasattr(socket, 'SIO_KEEPALIVE_VALS'):
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                if hasattr(socket, 'SIO_KEEPALIVE_VALS'):
+                    try:
+                        # Windows TCP KeepAlive: aktif (1), waktu tunggu 2000ms, interval probe 1000ms
+                        s.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 2000, 1000))
+                    except Exception:
+                        pass
                 try:
-                    # Windows TCP KeepAlive: aktif (1), waktu tunggu 2000ms, interval probe 1000ms
-                    s.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 2000, 1000))
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 except Exception:
                     pass
-            try:
-                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            except Exception:
-                pass
-            s.settimeout(2.5)
-            s.connect((ip, port))
-
-            # Bersihkan greeting awal dengan timeout singkat (0.6s) agar buffer bersih
-            s.settimeout(0.6)
-            try:
-                s.recv(1024)
-            except Exception:
-                pass
-            s.settimeout(2.5)
-
-            self.sock = s
-            self.current_ip = ip
-            self.current_port = port
-
-    def test_connection(self, ip, port):
-        """
-        Uji koneksi ke printer dengan pendekatan socket TCP murni (persis seperti Scanner Keyence).
-        Jika socket sudah terhubung, verifikasi status socket yang ada.
-        Jika belum, buat koneksi socket baru ke IP dan Port printer.
-        """
-        try:
-            port = int(port)
-            with self._lock:
-                if self.sock is not None:
-                    try:
-                        err = self.sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-                        if err == 0:
-                            return True, f"Printer Terhubung ke {ip}:{port}"
-                    except Exception:
-                        pass
-                    try:
-                        self.sock.close()
-                    except Exception:
-                        pass
-                    self.sock = None
-
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
                 s.settimeout(2.5)
                 s.connect((ip, port))
+
+                # Bersihkan greeting awal dengan timeout singkat (0.3s) agar tidak blocking lama
+                s.settimeout(0.3)
+                try:
+                    s.recv(1024)
+                except Exception:
+                    pass
+                s.settimeout(2.5)
+
                 self.sock = s
                 self.current_ip = ip
                 self.current_port = port
-                return True, f"Printer Terhubung ke {ip}:{port}"
+            except Exception:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+                raise
+
+    def test_connection(self, ip, port):
+        """Test koneksi aktual ke printer dan validasi respon STATUS (Pola ver3.0)"""
+        try:
+            reply = self.send_and_read(ip, port, "STATUS")
+            if reply and not reply.startswith("ERROR_CONN:") and "EER" not in reply.upper():
+                return True, f"Printer Online! (Respon: {reply})"
+            return False, f"Printer tidak merespon perintah STATUS ({reply})"
         except Exception as e:
-            return False, f"Gagal terhubung ke {ip}:{port}: {e}"
+            return False, str(e)
 
     def check_status(self, ip, port):
         """
         Pengecekan status online printer menggunakan perintah STATUS (Watchdog).
-        Format sukses: STATUS|0,0, STATUS|0,1, STATUS|1,0, atau COMD|... (printer merespons, socket TCP aktif).
+        Format sukses: STATUS|0,0, STATUS|1,0, atau COMD|... (printer merespons, socket TCP aktif).
         Format gagal: STATUS |EER atau timeout / connection error (ERROR_CONN:...).
         Mengembalikan tuple: (is_online: bool, reply: str)
         """
         try:
-            reply = self.send_and_read(ip, port, "STATUS|0,0")
+            reply = self.send_and_read(ip, port, "STATUS")
             if not reply:
                 return False, "NO_REPLY"
             if reply.startswith("ERROR_CONN:"):
@@ -136,21 +120,7 @@ class OmegaPrinter:
                 self.sock.settimeout(2.5)
 
     def send_and_read(self, ip, port, message):
-        """Kirim perintah ke Omega menggunakan persistent socket dengan auto-recovery/reconnect"""
-        # Standardisasi terminasi & parameter protokol ASCII Omega MX
-        clean_cmd = message.strip()
-        if clean_cmd == "STATUS":
-            message = "STATUS|0,0\r\n"
-        elif clean_cmd == "CSTATUS":
-            message = "CSTATUS|0,0\r\n"
-        elif not message.endswith("\r\n"):
-            if message.endswith("\n"):
-                message = message[:-1] + "\r\n"
-            elif message.endswith("\r"):
-                message = message + "\n"
-            else:
-                message = message + "\r\n"
-
+        """Kirim perintah ke Omega menggunakan persistent socket dengan auto-recovery/reconnect (Pola ver3.0)"""
         with self._lock:
             # Upaya pertama menggunakan socket yang sudah ada
             try:
@@ -158,11 +128,6 @@ class OmegaPrinter:
                 self._flush_input()
                 self.sock.sendall(message.encode('utf-8'))
                 reply = self.sock.recv(1024).decode('utf-8', errors='ignore').strip()
-                if reply and "SERVER CONNECTED" in reply.upper():
-                    try:
-                        reply = self.sock.recv(1024).decode('utf-8', errors='ignore').strip()
-                    except Exception:
-                        pass
                 if reply:
                     return reply
                 # Jika recv kosong, socket telah ditutup oleh server
@@ -178,11 +143,6 @@ class OmegaPrinter:
                     self._flush_input()
                     self.sock.sendall(message.encode('utf-8'))
                     reply = self.sock.recv(1024).decode('utf-8', errors='ignore').strip()
-                    if reply and "SERVER CONNECTED" in reply.upper():
-                        try:
-                            reply = self.sock.recv(1024).decode('utf-8', errors='ignore').strip()
-                        except Exception:
-                            pass
                     return reply if reply else "SENT_NO_REPLY"
                 except Exception as e2:
                     if self.sock:
@@ -193,15 +153,15 @@ class OmegaPrinter:
 
     def get_current_print_count(self, ip, port):
         """Ambil angka current printout (CSTATUS)"""
-        reply = self.send_and_read(ip, port, "CSTATUS|0,0")
+        reply = self.send_and_read(ip, port, "CSTATUS")
         if reply and "CSTATUS|" in reply:
             try:
                 data_part = reply.split("|")[1]          
-                parts = data_part.split(",")
-                # Format: CSTATUS|0,239 (di mana 239 adalah total cetak fisik)
-                if len(parts) >= 2 and parts[1].strip().isdigit():
-                    return int(parts[1].strip())
-                return int(parts[0].strip())
+                parts = [p.strip() for p in data_part.split(",") if p.strip()]
+                # Format: CSTATUS|0,239 (di mana 239 adalah total cetak fisik) atau CSTATUS|239,0
+                if len(parts) >= 2 and parts[1].isdigit() and int(parts[0]) == 0 and int(parts[1]) > 0:
+                    return int(parts[1])
+                return int(parts[0])
             except Exception:
                 pass
         return -1
