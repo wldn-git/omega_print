@@ -71,6 +71,27 @@ TRANSLATIONS = {
         "btn_pause": "JEDA",
         "btn_resume": "LANJUT",
         "btn_stop": "BERHENTI",
+        "stop_confirm_title": "Konfirmasi Pembatalan Batch (STOP)",
+        "stop_confirm_running_msg": (
+            "PERINGATAN PEMBATALAN PRODUKSI!\n\n"
+            "Tombol STOP berfungsi untuk MEMBATALKAN seluruh proses antrean data "
+            "(misalnya jika Anda ingin memuat data Excel baru atau membatalkan produksi).\n"
+            "Memori hardware printer dan antrean konveyor akan dibersihkan total.\n\n"
+            "👉 Jika hanya ingin BERHENTI SEMENTARA (misal: cek kardus/konveyor), "
+            "silakan gunakan tombol PAUSE agar antrean data tidak terhapus!\n\n"
+            "Apakah Anda yakin ingin MENGHENTIKAN & MEMBATALKAN batch ini?"
+        ),
+        "stop_confirm_ready_has_data": (
+            "Sistem saat ini dalam posisi Siap Cetak (READY).\n\n"
+            "Tombol STOP berfungsi untuk membatalkan proses data. Apakah Anda yakin ingin "
+            "mengosongkan antrean data yang sudah dimuat ({filename}) agar dapat memuat file Excel baru?\n\n"
+            "👉 Catatan: Jika saat proses cetak berjalan Anda hanya ingin berhenti sementara, gunakan tombol PAUSE."
+        ),
+        "stop_info_ready_empty": (
+            "Sistem dalam posisi Siap Cetak (READY) dan antrean tabel masih kosong.\n\n"
+            "Tombol STOP digunakan untuk membatalkan seluruh proses data (misal: ingin memuat file Excel baru).\n\n"
+            "👉 Catatan: Jika saat proses cetak berjalan Anda ingin berhenti sementara, silakan gunakan tombol PAUSE agar data tidak terhapus."
+        ),
         "btn_sim_tools": "Alat Simulasi & Antrean (Developer)",
         "chk_sim_mode": "Mode Simulasi (Tanpa Hardware)",
         "chk_auto_judge": "Auto-Scan QC (Lolos Otomatis)",
@@ -387,6 +408,27 @@ TRANSLATIONS = {
         "btn_pause": "PAUSE",
         "btn_resume": "RESUME",
         "btn_stop": "STOP",
+        "stop_confirm_title": "Batch Cancellation Confirmation (STOP)",
+        "stop_confirm_running_msg": (
+            "BATCH CANCELLATION WARNING!\n\n"
+            "The STOP button is used to CANCEL the entire data queue process "
+            "(e.g. to load a new Excel file or abort production).\n"
+            "Printer hardware memory and conveyor queue will be completely cleared.\n\n"
+            "👉 If you only want to PAUSE TEMPORARILY (e.g. inspect boxes/conveyor), "
+            "please use the PAUSE button so queue data is not lost!\n\n"
+            "Are you sure you want to STOP & CANCEL this batch?"
+        ),
+        "stop_confirm_ready_has_data": (
+            "System is currently in READY status.\n\n"
+            "The STOP button cancels loaded data. Are you sure you want to "
+            "clear the loaded data ({filename}) so you can load a new Excel file?\n\n"
+            "👉 Note: During active printing, please use the PAUSE button if you only want to stop temporarily."
+        ),
+        "stop_info_ready_empty": (
+            "System is in READY status and the table is empty.\n\n"
+            "The STOP button is used to cancel the entire data process (e.g. to load a new Excel file).\n\n"
+            "👉 Note: If you want to temporarily stop during active printing, please use the PAUSE button so data is retained."
+        ),
         "btn_sim_tools": "Simulation & Queue Tools (Developer)",
         "chk_sim_mode": "Simulation Mode (No Hardware)",
         "chk_auto_judge": "Auto-Scan QC (Auto Pass)",

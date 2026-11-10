@@ -1451,7 +1451,7 @@ class OmegaBatchApp:
             font=("Segoe UI", 9, "bold"), bg="#dc2626", fg="#ffffff",
             activebackground="#b91c1c", activeforeground="#ffffff",
             relief="flat", bd=0, pady=7, cursor="hand2",
-            command=self.stop_batch_print, state="disabled"
+            command=self.stop_batch_print, state="normal"
         )
         self.btn_stop_print.pack(side=tk.RIGHT, expand=True, fill=tk.X, padx=(4, 0))
         self._bind_hover(self.btn_stop_print, "#dc2626", "#b91c1c")
@@ -3120,68 +3120,103 @@ class OmegaBatchApp:
             except Exception:
                 pass
 
-    def stop_batch_print(self):
+    def stop_batch_print(self, skip_confirm=False):
         """Meminta penghentian proses cetak batch oleh operator dan sinkronisasi antrean (v4.0)"""
         if getattr(self, 'is_printing', False):
-            if messagebox.askyesno("Konfirmasi Stop", "Hentikan pengiriman antrean cetak batch ke printer?"):
-                self.stop_requested = True
-                self.pause_requested = False
-                self._cancel_dual_scan_timer()
-                self.current_box_scans = {"side1": None, "side2": None}
-                self.ng_boxes_waiting_reject.clear()
-                self.log_msg("-> [STOP] Operator menghentikan proses cetak batch.")
-                self.save_current_checkpoint()
-                self.set_system_status("STOPPED")
-                self._sync_pause_button_ui()
-                self._sync_conveyor_permissive()
+            msg = tr("stop_confirm_running_msg")
+            if not skip_confirm:
+                ans = messagebox.askyesno(tr("stop_confirm_title"), msg, parent=self.root)
+                if not ans:
+                    return
 
-                # 1. Reset antrean GUI secara instan di main thread: kembalikan semua item belum ter-judge ke Siap Cetak
-                unprinted_coupons = []
+            self.stop_requested = True
+            self.pause_requested = False
+            self._cancel_dual_scan_timer()
+            self.current_box_scans = {"side1": None, "side2": None}
+            self.ng_boxes_waiting_reject.clear()
+            self.log_msg("-> [STOP] Operator menghentikan proses cetak batch.")
+            self.save_current_checkpoint()
+            self.set_system_status("STOPPED")
+            self._sync_pause_button_ui()
+            self._sync_conveyor_permissive()
+
+            # 1. Reset antrean GUI secara instan di main thread: kembalikan semua item belum ter-judge ke Siap Cetak
+            unprinted_coupons = []
+            for it in self.tree.get_children():
+                tags = self.tree.item(it, 'tags')
+                if 'ok' not in tags and 'ng' not in tags and 'duplicate' not in tags:
+                    try:
+                        self.tree.item(it, tags=())
+                        st_txt = tr("st_ready_print")
+                        self.tree.set(it, "status", st_txt)
+                        if it in self.table_items_data:
+                            self.table_items_data[it]['status'] = st_txt
+                            self.table_items_data[it]['status_key'] = "st_ready_print"
+                            self.table_items_data[it]['status_args'] = {}
+                            qr_val = self.table_items_data[it].get('qr', '')
+                            if qr_val:
+                                unprinted_coupons.append(qr_val)
+                    except Exception:
+                        pass
+            self.waiting_queue.clear()
+            self.update_queue_ui()
+            self.log_msg("-> Antrean hardware printer dibersihkan dan data belum ter-scan dikembalikan ke Siap Cetak.")
+
+            # Hapus kupon yang belum tercetak/terinspeksi dari database duplikat
+            if unprinted_coupons:
+                try:
+                    self.data_manager.remove_unprinted_coupons(unprinted_coupons)
+                except Exception as e:
+                    print(f"Error removing unprinted coupons on STOP: {e}")
+
+            # 2. Kirim sinyal STOP -> CLR -> RESET|2 ke printer di background thread (Pola ver3.0 tanpa dummy STANDBY)
+            def _do_stop_and_purge():
+                try:
+                    self.send_and_read("STOP")
+                    time.sleep(0.3)
+                    self.send_and_read("CLR")
+                    time.sleep(0.3)
+                    self.send_and_read("RESET|2")
+                    self.log_msg("-> [PRINTER] Memory printer dibersihkan (STOP -> CLR -> RESET|2).")
+                except Exception as e:
+                    self.log_msg(f"-> [PRINTER WARNING] Gagal purge buffer printer: {e}")
+            threading.Thread(target=_do_stop_and_purge, daemon=True).start()
+
+        else:
+            # Posisi READY (Belum mulai cetak / tidak sedang cetak)
+            has_data = bool(self.tree.get_children() or getattr(self, 'df', None) is not None)
+            if has_data:
+                file_info = self.current_filename if getattr(self, 'current_filename', None) else "antrean saat ini"
+                msg = tr("stop_confirm_ready_has_data", filename=file_info)
+                if not skip_confirm:
+                    ans = messagebox.askyesno(tr("stop_confirm_title"), msg, parent=self.root)
+                    if not ans:
+                        return
+
+                # Bersihkan tabel & data yang sudah dimuat agar operator siap load file baru
+                self.df = None
+                self.current_filename = ""
+                self.total_load_data = 0
+                self.stat_total.set("0")
+                self.table_items_data.clear()
                 for it in self.tree.get_children():
-                    tags = self.tree.item(it, 'tags')
-                    if 'ok' not in tags and 'ng' not in tags and 'duplicate' not in tags:
-                        try:
-                            self.tree.item(it, tags=())
-                            st_txt = tr("st_ready_print")
-                            self.tree.set(it, "status", st_txt)
-                            if it in self.table_items_data:
-                                self.table_items_data[it]['status'] = st_txt
-                                self.table_items_data[it]['status_key'] = "st_ready_print"
-                                self.table_items_data[it]['status_args'] = {}
-                                qr_val = self.table_items_data[it].get('qr', '')
-                                if qr_val:
-                                    unprinted_coupons.append(qr_val)
-                        except Exception:
-                            pass
+                    self.tree.delete(it)
+                if hasattr(self, 'lbl_file_chip'):
+                    self.lbl_file_chip.config(text=self._format_chip_text(tr("lbl_no_file")))
+                if hasattr(self, 'draw_progress_gauge'):
+                    self.draw_progress_gauge(0, 0, 0)
                 self.waiting_queue.clear()
                 self.update_queue_ui()
-                self.log_msg("-> Antrean hardware printer dibersihkan dan data belum ter-scan dikembalikan ke Siap Cetak.")
-
-                # Hapus kupon yang belum tercetak/terinspeksi dari database duplikat
-                if unprinted_coupons:
-                    try:
-                        self.data_manager.remove_unprinted_coupons(unprinted_coupons)
-                    except Exception as e:
-                        print(f"Error removing unprinted coupons on STOP: {e}")
-
-                # 2. Kirim sinyal STOP -> CLR -> RESET|2 ke printer di background thread (Pola ver3.0 tanpa dummy STANDBY)
-                def _do_stop_and_purge():
-                    try:
-                        self.send_and_read("STOP")
-                        time.sleep(0.3)
-                        self.send_and_read("CLR")
-                        time.sleep(0.3)
-                        self.send_and_read("RESET|2")
-                        self.log_msg("-> [PRINTER] Memory printer dibersihkan (STOP -> CLR -> RESET|2).")
-                    except Exception as e:
-                        self.log_msg(f"-> [PRINTER WARNING] Gagal purge buffer printer: {e}")
-                threading.Thread(target=_do_stop_and_purge, daemon=True).start()
+                self.log_msg("-> [STOP] Operator membatalkan & mengosongkan data yang dimuat dalam mode Siap Cetak (READY).")
+            else:
+                msg = tr("stop_info_ready_empty")
+                messagebox.showinfo(tr("stop_confirm_title"), msg, parent=self.root)
 
     def _restore_print_buttons(self):
         """Mengembalikan status tombol print di GUI"""
         def _res():
             if hasattr(self, 'btn_batch_print'): self.btn_batch_print.config(state="normal")
-            if hasattr(self, 'btn_stop_print'): self.btn_stop_print.config(state="disabled")
+            if hasattr(self, 'btn_stop_print'): self.btn_stop_print.config(state="normal")
             if hasattr(self, 'btn_pause_print'): self.btn_pause_print.config(text=tr("btn_pause"), state="disabled")
             self.set_system_status("READY")
         if threading.current_thread() is threading.main_thread():

@@ -193,5 +193,53 @@ class TestVer4Features(unittest.TestCase):
             self.app.toggle_pause_batch()
             self.assertFalse(self.app.pause_requested)
 
+    def test_10_stop_button_in_ready_status_clears_data_or_shows_info(self):
+        """Verifikasi tombol STOP saat READY memberi konfirmasi pembatalan data atau info edukatif"""
+        self.app.is_printing = False
+        self.assertEqual(self.app.btn_stop_print.cget("state"), "normal")
+
+        # Bersihkan tree awal
+        for item in self.app.tree.get_children():
+            self.app.tree.delete(item)
+        self.app.table_items_data.clear()
+
+        # Kasus A: Ada data yang sudah dimuat di tabel
+        it = self.app.tree.insert("", "end", values=("1", "SKU1", "QR1", "MAT1", "Ready to Print"))
+        self.app.table_items_data[it] = {'no': '1', 'sku': 'SKU1', 'qr': 'QR1', 'mat': 'MAT1'}
+        self.app.current_filename = "test_file.xlsx"
+        self.app.df = MagicMock()
+
+        # Operator membatalkan dialog (klik 'No') -> data tetap ada
+        with patch('main.messagebox.askyesno', return_value=False) as mock_ask:
+            self.app.stop_batch_print()
+            mock_ask.assert_called_once()
+            self.assertIsNotNone(self.app.df)
+            self.assertEqual(len(self.app.tree.get_children()), 1)
+
+        # Operator menyetujui pembatalan (klik 'Yes') -> data dikosongkan untuk load baru
+        with patch('main.messagebox.askyesno', return_value=True) as mock_ask:
+            self.app.stop_batch_print()
+            mock_ask.assert_called_once()
+            self.assertIsNone(self.app.df)
+            self.assertEqual(self.app.current_filename, "")
+            self.assertEqual(len(self.app.tree.get_children()), 0)
+
+        # Kasus B: Tabel kosong saat READY -> tampil info edukatif
+        with patch('main.messagebox.showinfo') as mock_info:
+            self.app.stop_batch_print()
+            mock_info.assert_called_once()
+
+    def test_11_stop_button_in_running_status_cancelled_by_operator(self):
+        """Verifikasi jika operator klik 'No' saat popup STOP, batch tetap berjalan normal"""
+        self.app.is_printing = True
+        self.app.stop_requested = False
+
+        with patch('main.messagebox.askyesno', return_value=False) as mock_ask:
+            self.app.stop_batch_print()
+            mock_ask.assert_called_once()
+            # Batch tetap berjalan dan stop_requested tetap False
+            self.assertTrue(self.app.is_printing)
+            self.assertFalse(self.app.stop_requested)
+
 if __name__ == "__main__":
     unittest.main()
