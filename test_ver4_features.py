@@ -165,5 +165,33 @@ class TestVer4Features(unittest.TestCase):
             mock_test_tcp.assert_called_once_with(silent=True)
             mock_conn_scanners.assert_called_once_with(silent=True)
 
+    def test_09_scanner_disconnect_triggers_auto_pause(self):
+        """Verifikasi pemutusan komunikasi scanner saat cetak otomatis mem-PAUSE sistem dan memblokir resume sebelum reconnect"""
+        self.app.is_printing = True
+        self.app.is_simulation.set(False)
+        self.app.pause_requested = False
+        self.app.is_listening1 = True
+        mock_sock = MagicMock()
+        mock_sock.recv.return_value = b"" # Remote host close
+        self.app.scanner1_socket = mock_sock
+
+        with patch.object(self.app, 'show_hardware_alarm_popup'):
+            self.app.listen_to_scanner(1)
+
+        self.assertTrue(self.app.pause_requested)
+        self.assertFalse(self.app.is_listening1)
+
+        # Uji resume dicegah jika scanner masih terputus
+        with patch('main.messagebox.showwarning') as mock_warn:
+            self.app.toggle_pause_batch()
+            mock_warn.assert_called_once()
+            self.assertTrue(self.app.pause_requested)
+
+        # Setelah scanner kembali terhubung, resume diizinkan
+        self.app.is_listening1 = True
+        with patch.object(self.app, 'send_and_read'):
+            self.app.toggle_pause_batch()
+            self.assertFalse(self.app.pause_requested)
+
 if __name__ == "__main__":
     unittest.main()

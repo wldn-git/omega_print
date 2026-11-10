@@ -1659,6 +1659,11 @@ class OmegaBatchApp:
                                 self.printer_connected = False
                                 self.log_msg(f"[ALARM PRINTER] Koneksi ke Printer Omega MX ({ip}:{port}) Terputus! ({rep})")
                                 if not getattr(self, '_manual_disconnect_printer', False):
+                                    if getattr(self, 'is_printing', False) and not self.is_simulation.get():
+                                        self.pause_requested = True
+                                        self.log_msg(f"[ALARM PRINTER] Printer terputus saat cetak! Batch otomatis di-PAUSE & Konveyor STOP.")
+                                        self._sync_pause_button_ui()
+                                        self._sync_conveyor_permissive()
                                     self.root.after(0, lambda: self.show_hardware_alarm_popup("printer"))
                     elif self.check_is_simulation():
                         self.printer_connected = True
@@ -3085,6 +3090,10 @@ class OmegaBatchApp:
                 self.log_msg("⚠️ [PERINGATAN] Tombol Stop fisik di panel PLC masih aktif (DI 4 ON). Lepaskan tombol sebelum melanjutkan.")
                 messagebox.showwarning("Tombol Stop Aktif", "Tombol Stop pada panel PLC masih dalam posisi tertekan!\nLepaskan tombol terlebih dahulu untuk melanjutkan.", parent=self.root)
                 return
+            if not self.is_simulation.get() and not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
+                self.log_msg("⚠️ [PERINGATAN] Scanner Keyence belum terhubung. Hubungkan scanner terlebih dahulu sebelum melanjutkan batch.")
+                messagebox.showwarning("Scanner Terputus", "Scanner Keyence belum terhubung!\nHubungkan scanner terlebih dahulu untuk melanjutkan batch.", parent=self.root)
+                return
             self.pause_requested = False
             self.log_msg("-> [RESUME] Melanjutkan pengiriman batch printing...")
             if not self.is_simulation.get():
@@ -3521,6 +3530,12 @@ class OmegaBatchApp:
                 self.scanner2_socket = None
         self.update_scanner_ui_status(scanner_id)
         self.log_msg(f"Scanner {scanner_id} ({side_name}) diputuskan.")
+        if getattr(self, 'is_printing', False) and not self.is_simulation.get():
+            if not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
+                self.pause_requested = True
+                self.log_msg(f"[ALARM SCANNER] Seluruh scanner diputuskan saat cetak! Batch otomatis di-PAUSE & Konveyor STOP.")
+                self._sync_pause_button_ui()
+                self._sync_conveyor_permissive()
 
     def connect_all_scanners(self, on_finished=None, silent=False):
         """Menghubungkan kedua scanner Keyence (Scanner 1 & Scanner 2) di worker thread (S2).
@@ -3579,6 +3594,11 @@ class OmegaBatchApp:
                     self.update_hardware_indicators()
                     was_manual = getattr(self, f"_manual_disconnect_s{scanner_id}", False)
                     if not was_manual:
+                        if getattr(self, 'is_printing', False) and not self.is_simulation.get():
+                            self.pause_requested = True
+                            self.log_msg(f"[ALARM SCANNER] Koneksi Scanner {scanner_id} ({side_name}) terputus saat cetak! Batch otomatis di-PAUSE & Konveyor STOP.")
+                            self._sync_pause_button_ui()
+                            self._sync_conveyor_permissive()
                         self.root.after(0, lambda sid=scanner_id: self.show_hardware_alarm_popup(f"scanner{sid}"))
                     break
                 
@@ -3604,6 +3624,11 @@ class OmegaBatchApp:
                 self.update_hardware_indicators()
                 was_manual = getattr(self, f"_manual_disconnect_s{scanner_id}", False)
                 if is_active and not was_manual:
+                    if getattr(self, 'is_printing', False) and not self.is_simulation.get():
+                        self.pause_requested = True
+                        self.log_msg(f"[ALARM SCANNER] Koneksi Scanner {scanner_id} ({side_name}) terputus saat cetak! Batch otomatis di-PAUSE & Konveyor STOP.")
+                        self._sync_pause_button_ui()
+                        self._sync_conveyor_permissive()
                     self.root.after(0, lambda sid=scanner_id: self.show_hardware_alarm_popup(f"scanner{sid}"))
                 break
 
