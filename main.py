@@ -823,6 +823,8 @@ class OmegaBatchApp:
                 self.lbl_system_status_pill.config(text=tr("status_stopped"), fg="#cbd5e1", bg="#334155", highlightbackground="#475569")
             elif s in ("ALARM", "BAHAYA"):
                 self.lbl_system_status_pill.config(text=tr("status_alarm"), fg="#fca5a5", bg="#7f1d1d", highlightbackground="#dc2626")
+            elif s.startswith("INITIALIZING") or s.startswith("MENYIAPKAN") or "WARMUP" in s:
+                self.lbl_system_status_pill.config(text=status, fg="#fde047", bg="#78350f", highlightbackground="#f59e0b")
             else:
                 self.lbl_system_status_pill.config(text=tr("status_ready"), fg="#34d399", bg="#064e3b", highlightbackground="#059669")
         if threading.current_thread() is threading.main_thread():
@@ -2640,6 +2642,59 @@ class OmegaBatchApp:
     # ==========================================
     # 3. DATA MANAGEMENT (Load & Table)
     # ==========================================
+    def start_warmup_lock(self, duration_sec=10):
+        """
+        Mengunci tombol cetak dan mengaktifkan countdown warm-up (10 detik) setelah memuat data,
+        memastikan background printer auto-start dan hardware stabil sebelum operator menekan cetak.
+        """
+        self.cancel_warmup_lock()
+        self._warmup_remaining = int(duration_sec)
+        self.log_msg(tr("log_warmup_start", sec=duration_sec))
+
+        # Non-aktifkan tombol cetak
+        if hasattr(self, 'btn_batch_print'):
+            self.btn_batch_print.config(state="disabled")
+
+        def _tick():
+            if getattr(self, '_warmup_remaining', 0) > 0:
+                sec = self._warmup_remaining
+                # Update status pill
+                status_text = tr("status_initializing", sec=sec)
+                self.set_system_status(status_text)
+
+                # Update teks tombol batch print
+                if hasattr(self, 'btn_batch_print'):
+                    btn_text = tr("btn_warming_up", sec=sec)
+                    self.btn_batch_print.config(text=btn_text, state="disabled")
+
+                self._warmup_remaining -= 1
+                try:
+                    self._warmup_timer_id = self.root.after(1000, _tick)
+                except Exception:
+                    self._warmup_timer_id = None
+            else:
+                self._warmup_timer_id = None
+                self._warmup_remaining = 0
+                self.set_system_status("READY")
+                if hasattr(self, 'btn_batch_print'):
+                    self.btn_batch_print.config(text=tr("btn_start_batch"), state="normal" if not getattr(self, 'is_printing', False) else "disabled")
+                self.log_msg(tr("log_warmup_done"))
+
+        _tick()
+
+    def cancel_warmup_lock(self):
+        """Membatalkan countdown warm-up secara aman jika batch dibatalkan atau data di-reset"""
+        timer_id = getattr(self, '_warmup_timer_id', None)
+        if timer_id:
+            try:
+                self.root.after_cancel(timer_id)
+            except Exception:
+                pass
+        self._warmup_timer_id = None
+        self._warmup_remaining = 0
+        if hasattr(self, 'btn_batch_print') and not getattr(self, 'is_printing', False):
+            self.btn_batch_print.config(text=tr("btn_start_batch"))
+
     def load_file(self):
         file_path = filedialog.askopenfilename(filetypes=[("Excel/CSV", "*.xlsx *.xls *.csv")])
         if file_path:
@@ -2659,24 +2714,23 @@ class OmegaBatchApp:
                 if chk and chk.get('is_active') and chk.get('current_judgments', 0) > 0:
                     judged_cnt = chk.get('current_judgments', 0)
                     total_v = chk.get('total_valid_print_data', self.total_load_data)
-                    msg_cp = (
-                        f"Ditemukan sesi produksi yang belum selesai untuk file:\n{self.current_filename}\n\n"
-                        f"Progres terakhir: {judged_cnt} dari {total_v} kardus telah selesai diinspeksi.\n"
-                        f"Waktu mulai sesi: {chk.get('batch_start_time', '-')}\n\n"
-                        f"Apakah Anda ingin MELANJUTKAN (RESUME) dari posisi terakhir?\n\n"
-                        f"- [YES] = Lanjutkan (Data kardus sebelumnya dipulihkan, cetak dilanjutkan mulai sisa kardus)\n"
-                        f"- [NO]  = Reset / Mulai Baru dari awal (Batalkan checkpoint sebelumnya)"
+                    msg_cp = tr(
+                        "chk_detected_msg",
+                        filename=self.current_filename,
+                        judged=judged_cnt,
+                        total=total_v,
+                        time=chk.get('batch_start_time', '-')
                     )
-                    if messagebox.askyesno("Checkpoint Produksi Terdeteksi", msg_cp):
+                    if messagebox.askyesno(tr("chk_detected_title"), msg_cp):
                         self.resumed_checkpoint = chk
                         self.checkpoint_judged_map = chk.get('judged_indices', {})
-                        self.log_msg(f"[CHECKPOINT] Melanjutkan batch: {judged_cnt} kardus telah selesai di sesi sebelumnya.")
+                        self.log_msg(tr("chk_log_resumed", judged=judged_cnt))
                     else:
                         self.data_manager.clear_batch_checkpoint()
                         self.resumed_checkpoint = None
                         self.checkpoint_judged_map = {}
                         self.reset_stats()
-                        self.log_msg("[CHECKPOINT] Checkpoint lama dibatalkan oleh operator. Memulai batch dari awal.")
+                        self.log_msg(tr("chk_log_cancelled"))
                 else:
                     self.resumed_checkpoint = None
                     self.checkpoint_judged_map = {}
@@ -2696,11 +2750,17 @@ class OmegaBatchApp:
                 threading.Thread(target=self.auto_start_printer, daemon=True).start()
                 
                 if not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)): 
-                    ans = messagebox.askyesno("Load Sukses", f"Data ({self.total_load_data} baris) dimuat.\nHubungkan Scanner Keyence (Dual Scanner) sekarang?")
+                    ans = messagebox.askyesno(
+                        tr("load_success_title"),
+                        tr("load_scanner_prompt", total=self.total_load_data)
+                    )
                     if ans: self.connect_all_scanners()
+
+                # --- 10-DETIK WARM-UP LOCK UNTUK KEAMANAN HARDWARE & OPERATOR ---
+                self.start_warmup_lock(10)
                         
             except Exception as e: 
-                messagebox.showerror("Error", str(e))
+                messagebox.showerror(tr("load_error_title"), tr("load_error_msg", err=str(e)))
                 self.log_msg(f"ERROR Load File: {str(e)}")
 
     def auto_start_printer(self):
@@ -2809,18 +2869,18 @@ class OmegaBatchApp:
                 self.log_msg(f"[CHECKPOINT] Status dipulihkan: OK={self.count_ok}, NG={self.count_ng}. Sisa kardus siap cetak: {remaining_count} data.")
             elif total_duplicate > 0:
                 self.stat_total.set(tr("stat_skip", valid=valid_count, skip=total_duplicate))
-                warn_msg = f"Ditemukan {total_duplicate} data kupon duplikat!\n"
+                warn_msg = tr("dup_warn_header", total=total_duplicate)
                 if dup_30d_count > 0:
-                    warn_msg += f"- {dup_30d_count} kupon pernah dicetak dalam {retention_days} hari terakhir.\n"
+                    warn_msg += tr("dup_warn_days", count=dup_30d_count, days=retention_days)
                 if dup_file_count > 0:
-                    warn_msg += f"- {dup_file_count} kupon duplikat di dalam file ini sendiri.\n"
-                warn_msg += f"\nData duplikat telah ditandai (warna merah muda) dan otomatis DILEWATI (tidak dicetak).\nSiap dicetak: {valid_count} dari {len(self.df)} baris."
+                    warn_msg += tr("dup_warn_file", count=dup_file_count)
+                warn_msg += tr("dup_warn_footer", valid=valid_count, total=len(self.df))
                 
-                self.log_msg(f"[VALIDASI] Selesai: {total_duplicate} duplikat dilewati ({dup_30d_count} dari {retention_days} hari terakhir, {dup_file_count} internal file). Siap dicetak: {valid_count} data.")
-                messagebox.showwarning("Peringatan Duplikasi Kupon", warn_msg)
+                self.log_msg(tr("dup_log_done", total=total_duplicate, dup_days=dup_30d_count, days=retention_days, dup_file=dup_file_count, valid=valid_count))
+                messagebox.showwarning(tr("dup_warn_title"), warn_msg)
             else:
                 self.stat_total.set(str(len(self.df)))
-                self.log_msg(f"[VALIDASI] Selesai: Semua {len(self.df)} kupon unik & valid (tidak ada duplikasi dalam {retention_days} hari terakhir).")
+                self.log_msg(tr("dup_log_all_unique", total=len(self.df), days=retention_days))
 
     # ==========================================
     # 4. GRAPHICS & RENDER (Preview & PDF)
@@ -2970,6 +3030,12 @@ class OmegaBatchApp:
         return self.printer.get_current_print_count(ip, port) 
   
     def run_batch_print(self):
+        if getattr(self, '_warmup_timer_id', None) is not None and getattr(self, '_warmup_remaining', 0) > 0:
+            return messagebox.showwarning(
+                tr("warmup_active_title"),
+                tr("warmup_active_msg", sec=self._warmup_remaining),
+                parent=self.root
+            )
         if getattr(self, 'is_printing', False):
             return messagebox.showwarning("Sedang Berjalan", "Proses cetak batch sedang berlangsung!")
 
@@ -3131,6 +3197,7 @@ class OmegaBatchApp:
 
             self.stop_requested = True
             self.pause_requested = False
+            self.cancel_warmup_lock()
             self._cancel_dual_scan_timer()
             self.current_box_scans = {"side1": None, "side2": None}
             self.ng_boxes_waiting_reject.clear()
@@ -3194,6 +3261,7 @@ class OmegaBatchApp:
                         return
 
                 # Bersihkan tabel & data yang sudah dimuat agar operator siap load file baru
+                self.cancel_warmup_lock()
                 self.df = None
                 self.current_filename = ""
                 self.total_load_data = 0
@@ -3209,6 +3277,7 @@ class OmegaBatchApp:
                 self.update_queue_ui()
                 self.log_msg("-> [STOP] Operator membatalkan & mengosongkan data yang dimuat dalam mode Siap Cetak (READY).")
             else:
+                self.cancel_warmup_lock()
                 msg = tr("stop_info_ready_empty")
                 messagebox.showinfo(tr("stop_confirm_title"), msg, parent=self.root)
 
@@ -5187,16 +5256,18 @@ class OmegaBatchApp:
 
             if not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
                 ans = messagebox.askyesno(
-                    "Load API Sukses",
-                    f"Work Order {wo_id} ({self.total_load_data} item) siap diproduksi.\n"
-                    f"Hubungkan Scanner Keyence (Dual Scanner) sekarang?",
+                    tr("wo_load_success_title"),
+                    tr("wo_load_scanner_prompt", wo_id=wo_id, total=self.total_load_data),
                     parent=self.root
                 )
                 if ans:
                     self.connect_all_scanners()
+
+            # --- 10-DETIK WARM-UP LOCK UNTUK KEAMANAN HARDWARE & OPERATOR ---
+            self.start_warmup_lock(10)
             return True
         except Exception as e:
-            messagebox.showerror("Gagal Memuat Work Order", f"Error memproses data API:\n{e}", parent=self.root)
+            messagebox.showerror(tr("wo_load_error_title"), tr("wo_load_error_msg", err=str(e)), parent=self.root)
             self.log_msg(f"[API ERROR] Gagal memuat data Work Order: {e}")
             return False
 
@@ -6100,6 +6171,7 @@ class OmegaBatchApp:
     def on_closing(self):
         """ Memastikan aplikasi tutup total, socket hardware diputus dengan aman, dan CMD kembali normal """
         if messagebox.askokcancel("Keluar", "Tutup Aplikasi dan Matikan Server?"):
+            self.cancel_warmup_lock()
             try:
                 self.save_hardware_config(show_msg=False)
             except Exception: pass

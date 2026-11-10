@@ -241,5 +241,38 @@ class TestVer4Features(unittest.TestCase):
             self.assertTrue(self.app.is_printing)
             self.assertFalse(self.app.stop_requested)
 
+    def test_12_warmup_lock_countdown_and_safety_guard(self):
+        """Verifikasi tombol cetak terkunci selama warm-up dan menolak mulai batch dini"""
+        self.app.is_printing = False
+        self.app.start_warmup_lock(duration_sec=2)
+
+        # Tombol cetak harus dalam kondisi disabled dan menampilkan teks countdown
+        self.assertEqual(self.app.btn_batch_print.cget("state"), "disabled")
+        self.assertIn("2", self.app.btn_batch_print.cget("text"))
+
+        # Jika operator mencoba memicu run_batch_print saat warm-up masih aktif, harus dicegah
+        with patch('main.messagebox.showwarning') as mock_warn:
+            self.app.run_batch_print()
+            mock_warn.assert_called_once()
+            self.assertFalse(self.app.is_printing)
+
+        # Selesaikan warm-up secara manual (simulasi timer habis)
+        self.app._warmup_remaining = 0
+        self.app.cancel_warmup_lock()
+        self.assertEqual(self.app.btn_batch_print.cget("text"), tr("btn_start_batch"))
+        self.assertIsNone(self.app._warmup_timer_id)
+
+    def test_13_warmup_cancelled_on_stop(self):
+        """Verifikasi warm-up countdown dibatalkan saat operator menekan tombol STOP"""
+        self.app.is_printing = False
+        self.app.start_warmup_lock(duration_sec=10)
+        self.assertIsNotNone(self.app._warmup_timer_id)
+
+        # Klik stop saat READY dengan data kosong -> harus membatalkan warm-up
+        with patch('main.messagebox.showinfo'):
+            self.app.stop_batch_print()
+            self.assertIsNone(self.app._warmup_timer_id)
+            self.assertEqual(self.app.btn_batch_print.cget("text"), tr("btn_start_batch"))
+
 if __name__ == "__main__":
     unittest.main()

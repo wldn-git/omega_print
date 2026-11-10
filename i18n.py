@@ -120,6 +120,42 @@ TRANSLATIONS = {
         "dev_name_scanner1": "Scanner Keyence Sisi A ({ip}:{port})",
         "dev_name_scanner2": "Scanner Keyence Sisi B ({ip}:{port})",
 
+        # --- File Loading, Checkpoint & Validation Popups ---
+        "chk_detected_title": "Checkpoint Produksi Terdeteksi",
+        "chk_detected_msg": (
+            "Ditemukan sesi produksi yang belum selesai untuk file:\n{filename}\n\n"
+            "Progres terakhir: {judged} dari {total} kardus telah selesai diinspeksi.\n"
+            "Waktu mulai sesi: {time}\n\n"
+            "Apakah Anda ingin MELANJUTKAN (RESUME) dari posisi terakhir?\n\n"
+            "- [YES] = Lanjutkan (Data kardus sebelumnya dipulihkan, cetak dilanjutkan mulai sisa kardus)\n"
+            "- [NO]  = Reset / Mulai Baru dari awal (Batalkan checkpoint sebelumnya)"
+        ),
+        "chk_log_resumed": "[CHECKPOINT] Melanjutkan batch: {judged} kardus telah selesai di sesi sebelumnya.",
+        "chk_log_cancelled": "[CHECKPOINT] Checkpoint lama dibatalkan oleh operator. Memulai batch dari awal.",
+        "load_success_title": "Load Data Sukses",
+        "load_scanner_prompt": "Data ({total} baris) berhasil dimuat.\nHubungkan Scanner Keyence (Dual Scanner) sekarang?",
+        "load_error_title": "Gagal Memuat Berkas",
+        "load_error_msg": "Terjadi kesalahan saat memuat berkas:\n{err}",
+        "wo_load_success_title": "Load API Sukses",
+        "wo_load_scanner_prompt": "Work Order {wo_id} ({total} item) siap diproduksi.\nHubungkan Scanner Keyence (Dual Scanner) sekarang?",
+        "wo_load_error_title": "Gagal Memuat Work Order",
+        "wo_load_error_msg": "Error memproses data API:\n{err}",
+        "dup_warn_title": "Peringatan Duplikasi Kupon",
+        "dup_warn_header": "Ditemukan {total} data kupon duplikat!\n",
+        "dup_warn_days": "- {count} kupon pernah dicetak dalam {days} hari terakhir.\n",
+        "dup_warn_file": "- {count} kupon duplikat di dalam file ini sendiri.\n",
+        "dup_warn_footer": "\nData duplikat telah ditandai (warna merah muda) dan otomatis DILEWATI (tidak dicetak).\nSiap dicetak: {valid} dari {total} baris.",
+        "dup_log_done": "[VALIDASI] Selesai: {total} duplikat dilewati ({dup_days} dari {days} hari terakhir, {dup_file} internal file). Siap dicetak: {valid} data.",
+        "dup_log_all_unique": "[VALIDASI] Selesai: Semua {total} kupon unik & valid (tidak ada duplikasi dalam {days} hari terakhir).",
+
+        # --- Warm-Up Lock & Machine Initialization ---
+        "status_initializing": "MENYIAPKAN ({sec}s)",
+        "btn_warming_up": "MENYIAPKAN MESIN ({sec}s)...",
+        "log_warmup_start": "-> [WARM-UP] Menstabilkan komunikasi printer & hardware ({sec} detik)... Mohon tunggu.",
+        "log_warmup_done": "-> [READY] Printer dan hardware telah stabil. Sistem siap cetak!",
+        "warmup_active_title": "Mesin Sedang Menyiapkan Diri",
+        "warmup_active_msg": "Printer dan komunikasi hardware sedang distabilkan (tersisa {sec} detik).\nMohon tunggu hingga status menjadi SIAP (READY) sebelum memulai cetak.",
+
         # --- Table Row Statuses ---
         "st_err_empty_qr": "Error: QR Kosong",
         "st_qc_ok_restored": "QC OK (Dipulihkan)",
@@ -456,6 +492,42 @@ TRANSLATIONS = {
         "dev_name_printer": "Omega MX Printer ({ip}:{port})",
         "dev_name_scanner1": "Keyence Scanner Side A ({ip}:{port})",
         "dev_name_scanner2": "Keyence Scanner Side B ({ip}:{port})",
+
+        # --- File Loading, Checkpoint & Validation Popups ---
+        "chk_detected_title": "Production Checkpoint Detected",
+        "chk_detected_msg": (
+            "An unfinished production session was found for file:\n{filename}\n\n"
+            "Last progress: {judged} of {total} boxes have been inspected.\n"
+            "Session start time: {time}\n\n"
+            "Do you want to RESUME from the last position?\n\n"
+            "- [YES] = Resume (Previous box records restored, print resumes for remaining boxes)\n"
+            "- [NO]  = Reset / Start Fresh (Discard previous checkpoint)"
+        ),
+        "chk_log_resumed": "[CHECKPOINT] Resuming batch: {judged} boxes completed in previous session.",
+        "chk_log_cancelled": "[CHECKPOINT] Previous checkpoint discarded by operator. Starting batch fresh.",
+        "load_success_title": "Data Loaded Successfully",
+        "load_scanner_prompt": "Data ({total} rows) loaded successfully.\nConnect Keyence Dual Scanners now?",
+        "load_error_title": "Failed to Load File",
+        "load_error_msg": "An error occurred while loading file:\n{err}",
+        "wo_load_success_title": "API Load Successful",
+        "wo_load_scanner_prompt": "Work Order {wo_id} ({total} items) ready for production.\nConnect Keyence Dual Scanners now?",
+        "wo_load_error_title": "Failed to Load Work Order",
+        "wo_load_error_msg": "Error processing API data:\n{err}",
+        "dup_warn_title": "Coupon Duplication Warning",
+        "dup_warn_header": "Found {total} duplicate coupon data!\n",
+        "dup_warn_days": "- {count} coupons were printed in the last {days} days.\n",
+        "dup_warn_file": "- {count} duplicate coupons within this file itself.\n",
+        "dup_warn_footer": "\nDuplicate data has been marked (pink) and will be SKIPPED automatically.\nReady to print: {valid} of {total} rows.",
+        "dup_log_done": "[VALIDATION] Finished: {total} duplicates skipped ({dup_days} from last {days} days, {dup_file} internal file). Ready to print: {valid} data.",
+        "dup_log_all_unique": "[VALIDATION] Finished: All {total} coupons unique & valid (no duplicates in the last {days} days).",
+
+        # --- Warm-Up Lock & Machine Initialization ---
+        "status_initializing": "INITIALIZING ({sec}s)",
+        "btn_warming_up": "PREPARING MACHINE ({sec}s)...",
+        "log_warmup_start": "-> [WARM-UP] Stabilizing printer & hardware communication ({sec} seconds)... Please wait.",
+        "log_warmup_done": "-> [READY] Printer and hardware are stable. System ready to print!",
+        "warmup_active_title": "Machine Still Initializing",
+        "warmup_active_msg": "Printer and hardware communication are being stabilized ({sec} seconds remaining).\nPlease wait until status is READY before starting print.",
 
         # --- Table Row Statuses ---
         "st_err_empty_qr": "Error: Empty QR",
