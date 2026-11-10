@@ -35,6 +35,15 @@ class TestInkProtocol(unittest.TestCase):
         self.assertEqual(parsed[1]["status"], "warning")
         self.assertEqual(parsed[2]["status"], "ok")
 
+    def test_ignore_timestamp_or_metadata_above_100(self):
+        # Format aktual dari printer fisik saat menyertakan timestamp RTC / chip metadata:
+        raw = "INKV|22.0,20261109175040\r\n"
+        parsed = parse_ink_response(raw)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["cartridge"], 1)
+        self.assertEqual(parsed[0]["level"], 22.0)
+        self.assertEqual(parsed[0]["status"], "warning")
+
     def test_empty_or_invalid_responses(self):
         self.assertEqual(parse_ink_response(""), [])
         self.assertEqual(parse_ink_response(None), [])

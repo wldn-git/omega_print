@@ -245,18 +245,20 @@ def parse_ink_response(reply):
         data_part = reply.split("|", 1)[1].strip()
         tokens = [t.strip() for t in data_part.split(",") if t.strip()]
         result = []
-        for idx, tok in enumerate(tokens, start=1):
+        for tok in tokens:
             try:
                 val = float(tok)
-                # Slot bernilai negatif (seperti -1) menandakan tidak ada cartridge terpasang
-                if val >= 0:
+                # Level persentase tinta yang valid WAJIB berada di rentang 0.0% s/d 100.0%
+                # Nilai -1 menandakan slot kosong, sedangkan nilai > 100 (misalnya 20261109175040)
+                # adalah metadata timestamp RTC printer / UID chip cartridge, BUKAN persentase level!
+                if 0.0 <= val <= 100.0:
                     status = "ok"
                     if val < 15.0:
                         status = "critical"
                     elif val <= 30.0:
                         status = "warning"
                     result.append({
-                        "cartridge": idx,
+                        "cartridge": len(result) + 1,
                         "level": round(val, 2),
                         "status": status
                     })
