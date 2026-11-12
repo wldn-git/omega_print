@@ -4243,26 +4243,21 @@ class OmegaBatchApp:
             print(f"Error saving checkpoint: {e}")
 
     def schedule_box_rejection(self, box_no):
-        """Mendaftarkan kardus NG ke antrean penolakan pusher (sinkronisasi sensor lepas + delay 80cm)"""
-        self.ng_boxes_waiting_reject.append({
-            "box_no": box_no,
-            "timestamp": time.time()
-        })
-        self.log_msg(f"-> Kardus No.{box_no} (NG): Terdaftar. Menunggu ekor kardus lepas dari sensor scanner...")
-        
-        # Fallback jika monitoring Modbus I/O tidak aktif atau dalam Mode Simulasi:
-        if not getattr(self, 'is_io_running', False) or self.is_simulation.get():
+        """Memicu penolakan kardus NG (DO 0) langsung setelah judgement (tanpa interlock sensor DI 1)"""
+        try:
+            delay_ms = int(self.pusher_delay_var.get().strip())
+        except Exception:
+            delay_ms = 0
+
+        if delay_ms > 0:
+            self.log_msg(f"-> Kardus No.{box_no} (NG): Terdaftar. Menghitung tunda dorong {delay_ms} ms...")
             try:
-                delay_ms = int(self.pusher_delay_var.get().strip())
+                self.root.after(delay_ms, self._execute_rejection_pusher)
             except Exception:
-                delay_ms = 2000
-            # Estimasi waktu kardus 60cm melintas keluar scanner (~2.4s) + delay pusher (~2.0s ke 80cm)
-            total_fallback_ms = 2400 + delay_ms
-            self.log_msg(f"-> [FALLBACK TIMING] Jadwal pemicuan pusher: {total_fallback_ms} ms (Simulasi / Sensor Non-Aktif).")
-            try:
-                self.root.after(total_fallback_ms, self._execute_rejection_pusher)
-            except Exception:
-                pass
+                self._execute_rejection_pusher()
+        else:
+            self.log_msg(f"-> Kardus No.{box_no} (NG): Memicu sinyal pusher DO 0 seketika setelah judgement.")
+            self._execute_rejection_pusher()
 
     def trigger_rejector(self):
         """Memicu penolakan langsung (kompatibilitas & manual)"""
@@ -4289,6 +4284,18 @@ class OmegaBatchApp:
                 except Exception:
                     pass
             return
+
+        # Visual feedback langsung di GUI LED saat aktual
+        if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
+            self.do_leds[0].config(bg="#ef4444")
+            self.do_leds[1].config(bg="#dc2626")
+            try:
+                self.root.after(int(pulse_sec * 1000) if pulse_sec > 0.5 else 600, lambda: [
+                    self.do_leds[0].config(bg="grey"),
+                    self.do_leds[1].config(bg="grey")
+                ])
+            except Exception:
+                pass
 
         mode = self.modbus_mode.get()
         is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
@@ -4988,20 +4995,6 @@ class OmegaBatchApp:
                             self.root.after(0, lambda: self.simulate_judge(is_ok=False, side1_val="(No Read)", side2_val="(No Read)"))
                         except Exception as ex_w:
                             print(f"Error scanner watchdog simulate judge: {ex_w}")
-
-                # Cek apakah ada kardus NG dalam antrean yang menunggu dorongan pusher
-                if self.ng_boxes_waiting_reject:
-                    target_box = self.ng_boxes_waiting_reject.popleft()
-                    box_no = target_box.get("box_no", "?")
-                    try:
-                        delay_ms = int(self.pusher_delay_var.get().strip())
-                    except Exception:
-                        delay_ms = 2000
-                    self.log_msg(f"-> Kardus No.{box_no} (NG): Menghitung tunda gerak {delay_ms} ms menuju silinder pusher 80 cm...")
-                    try:
-                        self.root.after(delay_ms, self._execute_rejection_pusher)
-                    except Exception:
-                        pass
 
         self.last_scanner_sensor_state = curr_scanner_sensor
 

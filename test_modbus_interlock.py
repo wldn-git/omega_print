@@ -218,6 +218,34 @@ class TestModbusInterlock(unittest.TestCase):
         self.app.modbus.server_set_coil.assert_any_call(3, True)
         self.app.modbus.server_set_coil.assert_any_call(2, False)
 
+    def test_schedule_box_rejection_triggers_pusher_without_di1_interlock(self):
+        """Kardus NG langsung memicu penolakan pusher tanpa menunggu sensor DI 1"""
+        self.app.is_io_running = True
+        self.app.is_simulation.set(False)
+        
+        # Kasus A: Delay = 0 (Seketika setelah judgement)
+        self.app.pusher_delay_var.set("0")
+        with patch.object(self.app, '_execute_rejection_pusher') as mock_exec:
+            self.app.schedule_box_rejection(box_no=1)
+            mock_exec.assert_called_once()
+
+        # Kasus B: Delay > 0 (Tunda timer di root.after tanpa menunggu sensor DI 1)
+        self.app.pusher_delay_var.set("1500")
+        with patch.object(self.app.root, 'after') as mock_after:
+            self.app.schedule_box_rejection(box_no=2)
+            mock_after.assert_called_once_with(1500, self.app._execute_rejection_pusher)
+
+    def test_execute_rejection_pusher_pulses_do0_and_do1(self):
+        """Eksekusi pusher memicu pulsa DO 0 (NG) dan DO 1 (Tower lamp merah) ke Modbus server"""
+        self.app.modbus_mode.set("TCP")
+        self.app.modbus_role.set("Server (Opsi B: PLC TCPMDR/W)")
+        self.app.is_simulation.set(False)
+        self.app.pusher_pulse_var.set("600")
+
+        self.app._execute_rejection_pusher()
+        self.app.modbus.server_pulse_do.assert_any_call(address=0, duration=0.6, on_complete=unittest.mock.ANY)
+        self.app.modbus.server_pulse_do.assert_any_call(address=1, duration=1.5)
+
 if __name__ == '__main__':
     unittest.main()
 
