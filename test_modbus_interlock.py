@@ -70,18 +70,24 @@ class TestModbusInterlock(unittest.TestCase):
         self.assertFalse(self.app.evaluate_conveyor_permissive())
 
     def test_e_stop_di3_tripped_auto_pauses(self):
-        """Jika DI 3 (E-Stop/Angin) drop ke False (0) saat cetak, sistem otomatis PAUSE & matikan izin konveyor"""
+        """Jika DI 3 (E-Stop/Angin) aktif bernilai 1 saat cetak, sistem otomatis PAUSE & matikan izin konveyor (0=Normal, 1=E-Stop)"""
         self.app.is_printing = True
         self.app.pause_requested = False
         self.app.is_simulation.set(False)
 
-        # DI: [DI0=1, DI1=0, DI2=0, DI3=0 (E-Stop Off), DI4=1]
-        di_bits = [True, False, False, False, True]
+        # 1. E-Stop Aktif: DI 3 = True (1)
+        # DI: [DI0=1, DI1=0, DI2=0, DI3=1 (E-Stop On/Active), DI4=0]
+        di_bits = [True, False, False, True, False]
         self.app._process_di_signals(di_bits)
 
         self.assertTrue(self.app.interlock_alarm_active)
         self.assertTrue(self.app.pause_requested)
         self.assertFalse(self.app.evaluate_conveyor_permissive())
+
+        # 2. E-Stop Pulih / Release: DI 3 = False (0)
+        di_bits_recovered = [True, False, False, False, False]
+        self.app._process_di_signals(di_bits_recovered)
+        self.assertFalse(self.app.interlock_alarm_active)
 
     def test_stop_button_di4_pressed_auto_pauses(self):
         """Ketika tombol STOP fisik panel PLC ditekan (DI 4 = True / HIGH), sistem otomatis PAUSE & izin konveyor mati"""
@@ -98,8 +104,8 @@ class TestModbusInterlock(unittest.TestCase):
         self.app.is_simulation.set(False)
         self.app.last_stop_btn_state = False
 
-        # DI: [DI0=0, DI1=0, DI2=0, DI3=1 (Safety OK), DI4=1 (Tombol Stop Ditekan)]
-        di_bits = [False, False, False, True, True]
+        # DI: [DI0=0, DI1=0, DI2=0, DI3=0 (Safety Normal), DI4=1 (Tombol Stop Ditekan)]
+        di_bits = [False, False, False, False, True]
         self.app._process_di_signals(di_bits)
 
         self.assertTrue(self.app.last_stop_btn_state)
@@ -121,8 +127,8 @@ class TestModbusInterlock(unittest.TestCase):
         self.app.is_simulation.set(False)
         self.app.last_stop_btn_state = False
 
-        # DI: [DI0=0, DI1=0, DI2=0, DI3=1 (Safety OK), DI4=0 (Stop Standby/Normal)]
-        di_bits = [False, False, False, True, False]
+        # DI: [DI0=0, DI1=0, DI2=0, DI3=0 (Safety Normal), DI4=0 (Stop Standby/Normal)]
+        di_bits = [False, False, False, False, False]
         self.app._process_di_signals(di_bits)
 
         self.assertFalse(self.app.last_stop_btn_state)

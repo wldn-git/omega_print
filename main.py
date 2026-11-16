@@ -5945,18 +5945,19 @@ class OmegaBatchApp:
                     self.log_msg("-> [PANEL FISIK PLC] Mode AUTO aktif kembali di panel. Interlock software kembali aktif.")
             is_bypass = self.panel_bypass_mode
 
-        # 2. Pengecekan Interlock Safety / Tekanan Angin Drop (DI 3)
-        is_safety_ok = di_bits[3]
-        if not is_safety_ok and getattr(self, 'is_printing', False) and not self.is_simulation.get():
+        # 2. Pengecekan Interlock Safety / Emergency Stop (DI 3)
+        # Logika I/O: 1 = E-Stop Aktif (Emergency), 0 = Normal (Standby / Release)
+        is_estop_active = bool(di_bits[3])
+        if is_estop_active and getattr(self, 'is_printing', False) and not self.is_simulation.get():
             if not getattr(self, 'interlock_alarm_active', False):
                 self.interlock_alarm_active = True
-                self.log_msg("[ALARM INTERLOCK] Tekanan Angin Drop / E-Stop Aktif (DI 3 OFF)! Batch di-PAUSE otomatis & Konveyor STOP.")
+                self.log_msg("[ALARM INTERLOCK] E-Stop Aktif / Tekanan Angin Drop (DI 3 ON)! Batch di-PAUSE otomatis & Konveyor STOP.")
                 self.pause_requested = True
                 self._sync_pause_button_ui()
                 self._sync_conveyor_permissive()
-        elif is_safety_ok and getattr(self, 'interlock_alarm_active', False):
+        elif not is_estop_active and getattr(self, 'interlock_alarm_active', False):
             self.interlock_alarm_active = False
-            self.log_msg("[INTERLOCK PULIH] Tekanan Angin / E-Stop kembali normal (DI 3 ON).")
+            self.log_msg("[INTERLOCK PULIH] E-Stop kembali normal / Release (DI 3 OFF).")
             self._sync_conveyor_permissive()
 
         # 3. Pengecekan Stop Signal Fisik Panel PLC (DI 4)
@@ -6008,8 +6009,8 @@ class OmegaBatchApp:
                 # Bypass / Manual Mode: High=Kuning, Low=Abu-abu
                 color = "#f59e0b" if di_bits[i] else "grey"
             elif i == 3:
-                # Emergency: High=Abu-abu (Standby/Normal), Low=Merah (E-Stop Aktif/Tertekan)
-                color = "grey" if di_bits[i] else "#ef4444"
+                # Emergency: High (1) = Merah (E-Stop Aktif/Tertekan), Low (0) = Abu-abu (Standby/Normal)
+                color = "#ef4444" if di_bits[i] else "grey"
             elif i == 4:
                 # Stop Signal: High=Merah (Stop Ditekan), Low=Abu-abu (Standby/Normal)
                 color = "#ef4444" if di_bits[i] else "grey"
