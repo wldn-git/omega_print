@@ -882,14 +882,16 @@ class DataManager:
             print(f"Error removing unprinted coupons: {e}")
 
     def record_printed_coupons(self, history_records, current_filename, report_relative_path):
-        """Menambahkan kupon yang baru saja dicetak ke database index CSV (jika belum tercatat)"""
+        """Menambahkan kupon yang diproses (OK, NG, maupun UNUSED) ke database index CSV pencegahan duplikasi"""
         if not history_records:
             return
 
         new_entries = []
         for r in history_records:
             qr = str(r.get('QR', '')).strip()
-            ts = str(r.get('Time Stamp', '')).strip()
+            if not qr or qr == 'nan':
+                qr = str(r.get('Coupon', '') or r.get('Coupon QR', '')).strip()
+            ts = str(r.get('Time Stamp', '') or r.get('Timestamp', '')).strip()
             st = str(r.get('Status', '')).strip()
             if qr and qr != 'nan' and not qr.startswith('QR Selesai'):
                 new_entries.append({
@@ -905,6 +907,16 @@ class DataManager:
 
         df_new = pd.DataFrame(new_entries, columns=['Coupon', 'Timestamp', 'Status', 'Source_File', 'Report_File'])
         self.ensure_coupon_index()
+        try:
+            if os.path.exists(self.coupon_index_file) and os.stat(self.coupon_index_file).st_size > 0:
+                df_existing = pd.read_csv(self.coupon_index_file, dtype=str, keep_default_na=False)
+                df_combined = pd.concat([df_existing, df_new], ignore_index=True)
+                df_combined = df_combined.drop_duplicates(subset=['Coupon'], keep='last')
+                df_combined.to_csv(self.coupon_index_file, index=False)
+                return
+        except Exception as e:
+            print(f"Error updating coupon index: {e}")
+
         is_empty_or_new = not os.path.exists(self.coupon_index_file) or os.stat(self.coupon_index_file).st_size == 0
         df_new.to_csv(self.coupon_index_file, mode='a', header=is_empty_or_new, index=False)
 

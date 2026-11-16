@@ -4246,11 +4246,8 @@ class OmegaBatchApp:
                 except Exception as e:
                     print(f"Error marking batch unused in master queue: {e}")
 
-            if unprinted_coupons:
-                try:
-                    self.data_manager.remove_unprinted_coupons(unprinted_coupons)
-                except Exception as e:
-                    print(f"Error removing unprinted coupons on STOP: {e}")
+            # Catatan ver5.0: Kupon UNUSED TIDAK dihapus dari database index kupon (remove_unprinted_coupons).
+            # Kupon UNUSED diperlakukan sama seperti OK dan NG (hangus, kena proteksi duplikasi, dan tercatat di laporan).
 
             self.waiting_queue.clear()
             self.update_queue_ui()
@@ -5226,6 +5223,41 @@ class OmegaBatchApp:
         po_cur = getattr(self, 'selected_po', '')
         batch_cur = getattr(self, 'selected_batch', '')
 
+        # Masukkan seluruh kupon yang belum divalidasi ke records dengan status UNUSED (sesuai UX ver5.0)
+        # agar tercantum di lembar kerja DATA PRODUKSI Excel, file CSV, dan masuk index duplikasi
+        now_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if total_unused > 0:
+            total_judged = len(records)
+            if hasattr(self, 'raw_master_batch_data') and self.raw_master_batch_data:
+                for idx, r in enumerate(self.raw_master_batch_data[total_judged:]):
+                    c_code = str(r.get("Coupon", "") or r.get("coupon", "") or r.get("QR", "") or r.get("Coupon QR", "-"))
+                    records.append({
+                        "Cycle": cycle,
+                        "Time Stamp": now_ts,
+                        "No": total_judged + idx + 1,
+                        "SKU": str(r.get("SKU", "-")),
+                        "QR": c_code,
+                        "Matl Code": str(r.get("Material", "-")),
+                        "Status": "UNUSED",
+                        "Scanner 1": "-",
+                        "Scanner 2": "-"
+                    })
+            elif hasattr(self, 'batch_item_keys') and self.batch_item_keys:
+                for idx, k in enumerate(self.batch_item_keys[total_judged:]):
+                    if k in self.table_items_data:
+                        row_item = self.table_items_data[k]
+                        records.append({
+                            "Cycle": cycle,
+                            "Time Stamp": now_ts,
+                            "No": total_judged + idx + 1,
+                            "SKU": str(row_item.get("sku", "-")),
+                            "QR": str(row_item.get("qr", "-")),
+                            "Matl Code": str(row_item.get("mat", "-")),
+                            "Status": "UNUSED",
+                            "Scanner 1": "-",
+                            "Scanner 2": "-"
+                        })
+
         def _worker_save():
             success, msg_or_path = self.data_manager.save_history_excel(
                 current_fn, target_total, cycle, records, start_time,
@@ -5250,7 +5282,7 @@ class OmegaBatchApp:
                             "batch_start_time": start_time,
                             "batch_end_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                             "total_target": target_total,
-                            "total_judged": getattr(self, 'current_judgments', len(records)),
+                            "total_judged": getattr(self, 'current_judgments', self.count_ok + self.count_ng),
                             "total_ok": self.count_ok,
                             "total_ng": self.count_ng,
                             "total_unused": total_unused,
@@ -5289,35 +5321,6 @@ class OmegaBatchApp:
                         self.send_and_read("RESET|2")
                     threading.Thread(target=_printer_cleanup, daemon=True).start()
 
-                    # Susun full records mencakup data UNUSED untuk unduhan CSV / laporan batch
-                    full_records = list(records)
-                    if total_unused > 0:
-                        total_judged = len(records)
-                        if hasattr(self, 'raw_master_batch_data') and self.raw_master_batch_data:
-                            for idx, r in enumerate(self.raw_master_batch_data[total_judged:]):
-                                full_records.append({
-                                    "No": total_judged + idx + 1,
-                                    "SKU": str(r.get("SKU", "-")),
-                                    "Coupon QR": str(r.get("Coupon", "-") or r.get("coupon", "-") or r.get("QR", "-") or r.get("Coupon QR", "-")),
-                                    "Material Code": str(r.get("Material", "-")),
-                                    "Status": "UNUSED",
-                                    "Scanner 1": "-",
-                                    "Scanner 2": "-"
-                                })
-                        elif hasattr(self, 'batch_item_keys') and self.batch_item_keys:
-                            for idx, k in enumerate(self.batch_item_keys[total_judged:]):
-                                if k in self.table_items_data:
-                                    row_item = self.table_items_data[k]
-                                    full_records.append({
-                                        "No": total_judged + idx + 1,
-                                        "SKU": str(row_item.get("sku", "-")),
-                                        "Coupon QR": str(row_item.get("qr", "-")),
-                                        "Material Code": str(row_item.get("mat", "-")),
-                                        "Status": "UNUSED",
-                                        "Scanner 1": "-",
-                                        "Scanner 2": "-"
-                                    })
-
                     # Hapus data batch yang selesai dari antrean master (ver5.0)
                     if po_cur and batch_cur:
                         try:
@@ -5336,7 +5339,7 @@ class OmegaBatchApp:
                         ng=self.count_ng,
                         unused=total_unused,
                         report_path=msg_or_path,
-                        records=full_records
+                        records=records
                     )
                 else:
                     self.log_msg(f"ERROR Export Excel: {msg_or_path}")

@@ -458,12 +458,11 @@ class TestVer5UXRefinement(unittest.TestCase):
             self.assertNotIn("(0 items)", confirm_msg.lower())
             self.assertNotIn("(0 item)", confirm_msg.lower())
 
-            # 4. Verifikasi aksi backend: tandai unused & hapus kupon yang belum divalidasi
+            # 4. Verifikasi aksi backend: tandai unused & kupon tidak dihapus agar kena proteksi duplikasi
             mock_dm.mark_batch_unused.assert_called_once_with("1100001143", "21272303")
-            unprinted_expected = [f"CPN_{i}" for i in range(4, 10)]
-            mock_dm.remove_unprinted_coupons.assert_called_once_with(unprinted_expected)
+            mock_dm.remove_unprinted_coupons.assert_not_called()
 
-            # 5. Verifikasi save_history_excel dipanggil dengan total_unused=6
+            # 5. Verifikasi save_history_excel dipanggil dengan total_unused=6 dan memuat seluruh baris (OK + UNUSED)
             import time
             for _ in range(30):
                 self.app.process_pending_gui_callbacks()
@@ -475,6 +474,13 @@ class TestVer5UXRefinement(unittest.TestCase):
             mock_dm.save_history_excel.assert_called_once()
             call_kwargs = mock_dm.save_history_excel.call_args[1]
             self.assertEqual(call_kwargs.get("total_unused"), 6)
+            records_arg = mock_dm.save_history_excel.call_args[0][3]
+            self.assertEqual(len(records_arg), 9, "Records harus memuat 9 kupon (3 OK + 6 UNUSED)")
+            self.assertEqual(records_arg[0]["Status"], "OK")
+            self.assertEqual(records_arg[3]["Status"], "UNUSED")
+            self.assertEqual(records_arg[8]["Status"], "UNUSED")
+            self.assertEqual(records_arg[3]["QR"], "CPN_4")
+            self.assertEqual(records_arg[8]["QR"], "CPN_9")
 
             # 6. Verifikasi show_completion_interactive_dialog muncul dengan metrik lengkap
             dlg = getattr(self.app, "_last_completion_dlg", None)
@@ -492,6 +498,71 @@ class TestVer5UXRefinement(unittest.TestCase):
 
         finally:
             self.app.data_manager = old_dm
+
+    def test_unused_coupons_included_in_excel_and_trigger_duplicate_rejection(self):
+        """Verifikasi bahwa kupon UNUSED masuk ke sheet DATA PRODUKSI Excel, file CSV, dan memicu penolakan duplikat saat diupload ulang"""
+        import tempfile
+        import os
+        from data_manager import DataManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dm = DataManager(base_dir=tmpdir)
+
+            # Buat records batch: 2 OK dan 3 UNUSED
+            records = [
+                {"No": 1, "SKU": "NK6172", "QR": "CPN_OK_1", "Matl Code": "MAT-01", "Status": "OK", "Scanner 1": "OK", "Scanner 2": "OK"},
+                {"No": 2, "SKU": "NK6172", "QR": "CPN_OK_2", "Matl Code": "MAT-01", "Status": "OK", "Scanner 1": "OK", "Scanner 2": "OK"},
+                {"No": 3, "SKU": "NK6172", "QR": "CPN_UN_3", "Matl Code": "MAT-01", "Status": "UNUSED", "Scanner 1": "-", "Scanner 2": "-"},
+                {"No": 4, "SKU": "NK6172", "QR": "CPN_UN_4", "Matl Code": "MAT-01", "Status": "UNUSED", "Scanner 1": "-", "Scanner 2": "-"},
+                {"No": 5, "SKU": "NK6172", "QR": "CPN_UN_5", "Matl Code": "MAT-01", "Status": "UNUSED", "Scanner 1": "-", "Scanner 2": "-"},
+            ]
+
+            success, report_path = dm.save_history_excel(
+                current_filename="PO_1100_Batch_212.xlsx",
+                total_load_data=5,
+                print_cycle=1,
+                history_records=records,
+                batch_start_time="2026-11-16 10:00:00",
+                po="1100",
+                batch="212",
+                total_unused=3
+            )
+            self.assertTrue(success, f"Gagal menyimpan report Excel: {report_path}")
+            self.assertTrue(os.path.exists(report_path), "File Excel riwayat harus terbentuk")
+
+            # 1. Verifikasi sheet DATA PRODUKSI di Excel memuat seluruh 5 baris (termasuk UNUSED)
+            df_excel = pd.read_excel(report_path, skiprows=8)
+            self.assertEqual(len(df_excel), 5, "Sheet DATA PRODUKSI harus memuat seluruh 5 produk")
+            self.assertEqual(list(df_excel["Status"]), ["OK", "OK", "UNUSED", "UNUSED", "UNUSED"])
+            self.assertEqual(list(df_excel["QR"]), ["CPN_OK_1", "CPN_OK_2", "CPN_UN_3", "CPN_UN_4", "CPN_UN_5"])
+
+            # 2. Verifikasi export CSV laporan memuat seluruh 5 baris
+            target_csv = os.path.join(tmpdir, "exported_batch.csv")
+            rel_report = os.path.relpath(report_path, dm.history_dir)
+            ok_csv = dm.export_history_batch_csv(rel_report, target_csv)
+            self.assertTrue(ok_csv)
+            df_csv = pd.read_csv(target_csv)
+            self.assertEqual(len(df_csv), 5)
+            self.assertEqual(list(df_csv["Status"]), ["OK", "OK", "UNUSED", "UNUSED", "UNUSED"])
+
+            # 3. Verifikasi validasi duplikat: upload file master baru yang memuat kupon UNUSED (CPN_UN_4)
+            # Kupon UNUSED harus ditolak sebagai duplikat riwayat produksi sama seperti OK dan NG!
+            reupload_data = pd.DataFrame([
+                {"SKU": "NK6172", "Coupon": "CPN_UN_4", "Material": "MAT-01", "PO": "PO-NEW", "Batch": "B-NEW"},
+                {"SKU": "NK6172", "Coupon": "CPN_FRESH_99", "Material": "MAT-01", "PO": "PO-NEW", "Batch": "B-NEW"}
+            ])
+            reupload_file = os.path.join(tmpdir, "new_upload.xlsx")
+            reupload_data.to_excel(reupload_file, index=False)
+
+            summary = dm.upload_and_clean_files([reupload_file], retention_days=14)
+            self.assertEqual(summary["total_loaded"], 2)
+            self.assertEqual(summary["valid_count"], 1)
+            self.assertEqual(summary["invalid_count"], 1)
+
+            rejected = summary["rejected_rows"]
+            self.assertEqual(len(rejected), 1)
+            self.assertEqual(rejected[0]["Coupon"], "CPN_UN_4")
+            self.assertIn("riwayat produksi", rejected[0]["Reason"].lower(), "Kupon UNUSED harus kena duplikat riwayat produksi")
 
 if __name__ == "__main__":
     suite = unittest.TestLoader().loadTestsFromTestCase(TestVer5UXRefinement)
