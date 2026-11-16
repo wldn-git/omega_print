@@ -72,6 +72,9 @@ TRANSLATIONS = {
         "col_rejected_row": "Baris",
         "col_rejected_file": "Berkas",
         "col_rejected_reason": "Penyebab Ditolak",
+        "lbl_rejection_list_title": "Daftar Baris Tidak Sah (Ditolak):",
+        "lbl_rejection_detail_title": "Rincian Alasan Penolakan:",
+        "lbl_rejection_detail_prompt": "Pilih salah satu baris di atas untuk melihat rincian alasan penolakan secara lengkap.",
 
         # --- Tab 1: Operasi Cetak (Main / Cetak QR) ---
         "lbl_select_batch_po": "PILIH BATCH & PO PRODUKSI",
@@ -511,6 +514,9 @@ TRANSLATIONS = {
         "col_rejected_row": "Row",
         "col_rejected_file": "File",
         "col_rejected_reason": "Rejection Reason",
+        "lbl_rejection_list_title": "Rejected Invalid Rows:",
+        "lbl_rejection_detail_title": "Rejection Reason Details:",
+        "lbl_rejection_detail_prompt": "Select a row above to view the complete rejection reason details.",
 
         # --- Tab 1: Operasi Cetak (Main / Print QR) ---
         "lbl_select_batch_po": "SELECT PRODUCTION BATCH & PO",

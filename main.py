@@ -1578,13 +1578,15 @@ class OmegaBatchApp:
             self.populate_po_batch_selectors()
 
     def show_upload_validation_dialog(self, summary: dict):
-        """Menampilkan dialog ringkasan hasil validasi & cleaning berkas (UX Bab 3.4 & 3.5)"""
+        """Menampilkan dialog ringkasan hasil validasi & cleaning berkas yang fleksibel & informatif (UX Bab 3.4 & 3.5)"""
         dlg = tk.Toplevel(self.root)
         dlg.title(tr("dlg_upload_summary_title"))
-        dlg.geometry("640x500")
-        dlg.minsize(550, 420)
+        dlg.geometry("880x600")
+        dlg.minsize(740, 480)
+        dlg.resizable(True, True)
         dlg.transient(self.root)
         dlg.grab_set()
+        self._last_validation_dlg = dlg
 
         container = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=16)
         container.pack(fill=tk.BOTH, expand=True)
@@ -1625,11 +1627,11 @@ class OmegaBatchApp:
         # Tabel Baris Ditolak jika ada
         rejected_rows = summary.get("rejected_rows", [])
         if rejected_rows:
-            lbl_rej = tk.Label(container, text="Daftar Baris Tidak Sah (Ditolak):", font=("Segoe UI", 9, "bold"), fg="#b91c1c", bg="#f8fafc")
+            lbl_rej = tk.Label(container, text=tr("lbl_rejection_list_title"), font=("Segoe UI", 9, "bold"), fg="#b91c1c", bg="#f8fafc")
             lbl_rej.pack(anchor="w", pady=(4, 4))
 
             f_rej_tree = tk.Frame(container, bg="#ffffff", highlightthickness=1, highlightbackground="#fca5a5")
-            f_rej_tree.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+            f_rej_tree.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
 
             rej_cols = ("row", "file", "coupon", "reason")
             tree_rej = ttk.Treeview(f_rej_tree, columns=rej_cols, show='headings', height=6)
@@ -1638,15 +1640,59 @@ class OmegaBatchApp:
             tree_rej.heading("coupon", text=tr("col_upload_coupon"))
             tree_rej.heading("reason", text=tr("col_rejected_reason"))
 
-            tree_rej.column("row", width=55, anchor=tk.CENTER)
-            tree_rej.column("file", width=140)
-            tree_rej.column("coupon", width=150)
-            tree_rej.column("reason", width=240)
+            tree_rej.column("row", width=60, minwidth=50, stretch=False, anchor=tk.CENTER)
+            tree_rej.column("file", width=220, minwidth=150, stretch=False)
+            tree_rej.column("coupon", width=140, minwidth=110, stretch=False, anchor=tk.CENTER)
+            tree_rej.column("reason", width=420, minwidth=260, stretch=True)
 
-            sb_rej = ttk.Scrollbar(f_rej_tree, orient="vertical", command=tree_rej.yview)
-            tree_rej.configure(yscrollcommand=sb_rej.set)
-            sb_rej.pack(side=tk.RIGHT, fill=tk.Y)
+            sb_rej_y = ttk.Scrollbar(f_rej_tree, orient="vertical", command=tree_rej.yview)
+            sb_rej_x = ttk.Scrollbar(f_rej_tree, orient="horizontal", command=tree_rej.xview)
+            tree_rej.configure(yscrollcommand=sb_rej_y.set, xscrollcommand=sb_rej_x.set)
+
+            sb_rej_y.pack(side=tk.RIGHT, fill=tk.Y)
+            sb_rej_x.pack(side=tk.BOTTOM, fill=tk.X)
             tree_rej.pack(fill=tk.BOTH, expand=True)
+
+            # Panel Rincian Alasan Penolakan yang Fleksibel & Tidak Terpotong
+            f_detail = tk.Frame(container, bg="#ffffff", relief="flat", highlightthickness=1, highlightbackground="#e2e8f0", padx=12, pady=8)
+            f_detail.pack(fill=tk.X, pady=(0, 8))
+
+            f_detail_hdr = tk.Frame(f_detail, bg="#ffffff")
+            f_detail_hdr.pack(fill=tk.X, pady=(0, 4))
+
+            lbl_detail_title = tk.Label(f_detail_hdr, text=tr("lbl_rejection_detail_title"), font=("Segoe UI", 9, "bold"), fg="#1e293b", bg="#ffffff")
+            lbl_detail_title.pack(side=tk.LEFT)
+
+            lbl_detail_meta = tk.Label(f_detail_hdr, text="", font=("Segoe UI", 9), fg="#64748b", bg="#ffffff")
+            lbl_detail_meta.pack(side=tk.LEFT, padx=(10, 0))
+
+            lbl_detail_val = tk.Label(
+                f_detail,
+                text=tr("lbl_rejection_detail_prompt"),
+                font=("Segoe UI", 9),
+                fg="#dc2626",
+                bg="#ffffff",
+                justify="left",
+                anchor="w",
+                wraplength=800
+            )
+            lbl_detail_val.pack(fill=tk.X, anchor="w")
+
+            def _on_row_select(event=None):
+                sel = tree_rej.selection()
+                if not sel:
+                    return
+                vals = tree_rej.item(sel[0]).get("values", [])
+                if len(vals) >= 4:
+                    row_num, file_name, coupon_code, reason_txt = vals[0], vals[1], vals[2], vals[3]
+                    if i18n.get_lang() == "en":
+                        meta_txt = f"Row #{row_num}  |  File: {file_name}  |  Coupon: {coupon_code}"
+                    else:
+                        meta_txt = f"Baris #{row_num}  |  Berkas: {file_name}  |  Kupon: {coupon_code}"
+                    lbl_detail_meta.config(text=meta_txt)
+                    lbl_detail_val.config(text=str(reason_txt), fg="#b91c1c", font=("Segoe UI", 9, "bold"))
+
+            tree_rej.bind("<<TreeviewSelect>>", _on_row_select)
 
             for r in rejected_rows:
                 tree_rej.insert("", "end", values=(
@@ -1656,22 +1702,43 @@ class OmegaBatchApp:
                     r.get("Reason", "-")
                 ))
 
+            # Pilih baris pertama secara default agar rincian langsung terlihat
+            children = tree_rej.get_children()
+            if children:
+                tree_rej.selection_set(children[0])
+                tree_rej.focus(children[0])
+                _on_row_select()
+
+            # Responsif terhadap perubahan ukuran dialog
+            def _on_dlg_configure(event=None):
+                if event and event.widget == dlg:
+                    new_w = max(500, dlg.winfo_width() - 60)
+                    lbl_detail_val.config(wraplength=new_w)
+            dlg.bind("<Configure>", _on_dlg_configure)
+
+            # Simpan referensi widget untuk kemudahan pengetesan unit test
+            dlg.tree_rej = tree_rej
+            dlg.lbl_detail_val = lbl_detail_val
+            dlg.lbl_detail_meta = lbl_detail_meta
+
         # Bottom Buttons
         f_bot = tk.Frame(container, bg="#f8fafc")
-        f_bot.pack(fill=tk.X, pady=(6, 0))
+        f_bot.pack(fill=tk.X, pady=(4, 0))
 
         if rejected_rows:
             def _export_csv():
                 fp = filedialog.asksaveasfilename(
                     parent=dlg,
-                    title="Simpan CSV Baris Ditolak",
+                    title="Simpan CSV Baris Ditolak" if i18n.get_lang() == "id" else "Save Rejected Rows CSV",
                     defaultextension=".csv",
                     initialfile="Baris_Ditolak_Omega.csv",
                     filetypes=[("CSV Files", "*.csv")]
                 )
                 if fp:
                     if self.data_manager.export_rejected_rows_csv(rejected_rows, fp):
-                        messagebox.showinfo("Sukses", f"Daftar baris ditolak berhasil disimpan ke:\n{fp}", parent=dlg)
+                        msg = f"Daftar baris ditolak berhasil disimpan ke:\n{fp}" if i18n.get_lang() == "id" else f"Rejected rows list saved to:\n{fp}"
+                        title_done = "Sukses" if i18n.get_lang() == "id" else "Success"
+                        messagebox.showinfo(title_done, msg, parent=dlg)
 
             btn_dl_rej = ttk.Button(f_bot, text=tr("btn_export_rejected_csv"), style="Toolbar.TButton", command=_export_csv)
             btn_dl_rej.pack(side=tk.LEFT)

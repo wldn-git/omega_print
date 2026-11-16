@@ -360,6 +360,66 @@ class TestVer5UXRefinement(unittest.TestCase):
             self.assertEqual(int(df_filled.iloc[0]["Total_Unused"]), 3)
             self.assertNotIn("NG_Level", df_filled.columns)
 
+    def test_flexible_upload_validation_dialog(self):
+        """Verifikasi dialog ringkasan validasi upload fleksibel, resizable, kolom lebar, dan detail alasan interaktif"""
+        dummy_summary = {
+            "files_processed": 2,
+            "total_loaded": 29,
+            "valid_count": 15,
+            "invalid_count": 14,
+            "retention_days": 14,
+            "rejected_rows": [
+                {
+                    "Row": 2,
+                    "File": "NK 6200 Test Codes 20 batch.xlsx",
+                    "Coupon": "3XAHNTE9",
+                    "Reason": "Kupon sudah pernah dipakai di riwayat produksi (14 hari terakhir - tgl 2026-11-09)"
+                },
+                {
+                    "Row": 14,
+                    "File": "NK 6200 Test Codes 20 batch.xlsx",
+                    "Coupon": "3XNFCFA7",
+                    "Reason": "Kupon ganda di dalam berkas"
+                }
+            ]
+        }
+
+        self.app.show_upload_validation_dialog(dummy_summary)
+        dlg = getattr(self.app, "_last_validation_dlg", None)
+        self.assertIsNotNone(dlg, "Dialog validasi upload harus berhasil dibuat")
+
+        try:
+            # 1. Verifikasi resizable
+            self.assertEqual(dlg.resizable(), (True, True), "Dialog harus resizable secara horizontal & vertikal")
+
+            # 2. Verifikasi Treeview kolom dan lebar
+            tree = getattr(dlg, "tree_rej", None)
+            self.assertIsNotNone(tree, "Treeview baris ditolak harus tersedia")
+            col_reason = tree.column("reason")
+            self.assertTrue(col_reason.get("stretch"), "Kolom Rejection Reason harus stretch=True agar fleksibel")
+            self.assertGreaterEqual(int(col_reason.get("width", 0)), 400, "Kolom Rejection Reason harus cukup lebar")
+            self.assertGreaterEqual(int(tree.column("file").get("width", 0)), 200, "Kolom Berkas harus cukup lebar")
+
+            # 3. Verifikasi baris pertama otomatis terpilih dan detail ditampilkan utuh
+            self.assertIn("3XAHNTE9", dlg.lbl_detail_meta.cget("text"))
+            self.assertEqual(
+                dlg.lbl_detail_val.cget("text"),
+                "Kupon sudah pernah dipakai di riwayat produksi (14 hari terakhir - tgl 2026-11-09)"
+            )
+
+            # 4. Verifikasi klik/pilih baris kedua memperbarui card keterangan
+            children = tree.get_children()
+            self.assertEqual(len(children), 2)
+            tree.selection_set(children[1])
+            tree.event_generate("<<TreeviewSelect>>")
+            dlg.update_idletasks()
+
+            self.assertIn("3XNFCFA7", dlg.lbl_detail_meta.cget("text"))
+            self.assertEqual(dlg.lbl_detail_val.cget("text"), "Kupon ganda di dalam berkas")
+
+        finally:
+            dlg.destroy()
+
 if __name__ == "__main__":
     suite = unittest.TestLoader().loadTestsFromTestCase(TestVer5UXRefinement)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
