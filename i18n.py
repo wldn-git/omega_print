@@ -84,6 +84,19 @@ TRANSLATIONS = {
         "btn_filter_all": "SEMUA",
         "btn_filter_ok": "OK",
         "btn_filter_ng": "NG",
+        "btn_refresh": "Segarkan",
+        "btn_init_batch": "Inisialisasi Batch",
+        "btn_download_report": "Unduh Laporan",
+        "btn_load_new_batch": "Muat Batch Baru",
+        "confirm_init_batch_title": "Konfirmasi Inisialisasi Batch",
+        "confirm_init_batch_body": "Apakah Anda yakin akan mencetak Batch: {batch} (PO: {po}) dengan total {count} kupon siap cetak?",
+        "lbl_batch_ready_count": "Ditemukan {count} data siap cetak (SKU: {sku})",
+        "lbl_prompt_select_batch": "Silakan pilih PO dan Batch terlebih dahulu",
+        "msg_batch_completed_interactive_title": "PRODUKSI SELESAI",
+        "msg_batch_completed_interactive_body": "Seluruh {total} produk pada Batch: {batch} (PO: {po}) sudah selesai diproses.\n\nTotal OK: {ok}\nTotal NG: {ng}\n\nLaporan telah disimpan ke direktori history. Silakan unduh laporan atau muat batch berikutnya.",
+        "col_hist_time": "Waktu",
+        "status_waiting": "MENUNGGU",
+        "status_printing": "SEDANG CETAK",
         "st_unused": "UNUSED",
         "confirm_stop_batch_title": "Hentikan & Tutup Batch",
         "confirm_stop_batch_body": "Apakah Anda yakin ingin MENGHENTIKAN dan MENUTUP batch ini?\n\nSisa kupon yang belum tercetak ({count} item) akan ditandai sebagai 'UNUSED' dan laporan batch akan disimpan.",
@@ -125,7 +138,7 @@ TRANSLATIONS = {
             "Tombol STOP berfungsi untuk MEMBATALKAN seluruh proses antrean data "
             "(misalnya jika Anda ingin memuat data Excel baru atau membatalkan produksi).\n"
             "Memori hardware printer dan antrean konveyor akan dibersihkan total.\n\n"
-            "👉 Jika hanya ingin BERHENTI SEMENTARA (misal: cek kardus/konveyor), "
+            "Jika hanya ingin BERHENTI SEMENTARA (misal: cek kardus/konveyor), "
             "silakan gunakan tombol PAUSE agar antrean data tidak terhapus!\n\n"
             "Apakah Anda yakin ingin MENGHENTIKAN & MEMBATALKAN batch ini?"
         ),
@@ -133,12 +146,12 @@ TRANSLATIONS = {
             "Sistem saat ini dalam posisi Siap Cetak (READY).\n\n"
             "Tombol STOP berfungsi untuk membatalkan proses data. Apakah Anda yakin ingin "
             "mengosongkan antrean data yang sudah dimuat ({filename}) agar dapat memuat file Excel baru?\n\n"
-            "👉 Catatan: Jika saat proses cetak berjalan Anda hanya ingin berhenti sementara, gunakan tombol PAUSE."
+            "Catatan: Jika saat proses cetak berjalan Anda hanya ingin berhenti sementara, gunakan tombol PAUSE."
         ),
         "stop_info_ready_empty": (
             "Sistem dalam posisi Siap Cetak (READY) dan antrean tabel masih kosong.\n\n"
             "Tombol STOP digunakan untuk membatalkan seluruh proses data (misal: ingin memuat file Excel baru).\n\n"
-            "👉 Catatan: Jika saat proses cetak berjalan Anda ingin berhenti sementara, silakan gunakan tombol PAUSE agar data tidak terhapus."
+            "Catatan: Jika saat proses cetak berjalan Anda ingin berhenti sementara, silakan gunakan tombol PAUSE agar data tidak terhapus."
         ),
         "btn_sim_tools": "Alat Simulasi & Antrean (Developer)",
         "chk_sim_mode": "Mode Simulasi (Tanpa Hardware)",
@@ -507,6 +520,19 @@ TRANSLATIONS = {
         "btn_filter_all": "ALL",
         "btn_filter_ok": "OK",
         "btn_filter_ng": "NG",
+        "btn_refresh": "Refresh",
+        "btn_init_batch": "Initialize Batch",
+        "btn_download_report": "Download Report",
+        "btn_load_new_batch": "Load New Batch",
+        "confirm_init_batch_title": "Confirm Batch Initialization",
+        "confirm_init_batch_body": "Are you sure you want to initialize and print Batch: {batch} (PO: {po}) with {count} ready coupons?",
+        "lbl_batch_ready_count": "Found {count} ready coupons (SKU: {sku})",
+        "lbl_prompt_select_batch": "Please select PO and Batch first",
+        "msg_batch_completed_interactive_title": "PRODUCTION COMPLETED",
+        "msg_batch_completed_interactive_body": "All {total} coupons for Batch: {batch} (PO: {po}) have been processed.\n\nTotal OK: {ok}\nTotal NG: {ng}\n\nReport saved to history. Please download report or load next batch.",
+        "col_hist_time": "Time",
+        "status_waiting": "WAITING",
+        "status_printing": "PRINTING",
         "st_unused": "UNUSED",
         "confirm_stop_batch_title": "Stop & Close Batch",
         "confirm_stop_batch_body": "Are you sure you want to STOP and CLOSE this batch?\n\nRemaining unprinted coupons ({count} items) will be marked as 'UNUSED' and the batch report will be saved.",
@@ -548,7 +574,7 @@ TRANSLATIONS = {
             "The STOP button is used to CANCEL the entire data queue process "
             "(e.g. to load a new Excel file or abort production).\n"
             "Printer hardware memory and conveyor queue will be completely cleared.\n\n"
-            "👉 If you only want to PAUSE TEMPORARILY (e.g. inspect boxes/conveyor), "
+            "If you only want to PAUSE TEMPORARILY (e.g. inspect boxes/conveyor), "
             "please use the PAUSE button so queue data is not lost!\n\n"
             "Are you sure you want to STOP & CANCEL this batch?"
         ),
@@ -556,12 +582,12 @@ TRANSLATIONS = {
             "System is currently in READY status.\n\n"
             "The STOP button cancels loaded data. Are you sure you want to "
             "clear the loaded data ({filename}) so you can load a new Excel file?\n\n"
-            "👉 Note: During active printing, please use the PAUSE button if you only want to stop temporarily."
+            "Note: During active printing, please use the PAUSE button if you only want to stop temporarily."
         ),
         "stop_info_ready_empty": (
             "System is in READY status and the table is empty.\n\n"
             "The STOP button is used to cancel the entire data process (e.g. to load a new Excel file).\n\n"
-            "👉 Note: If you want to temporarily stop during active printing, please use the PAUSE button so data is retained."
+            "Note: If you want to temporarily stop during active printing, please use the PAUSE button so data is retained."
         ),
         "btn_sim_tools": "Simulation & Queue Tools (Developer)",
         "chk_sim_mode": "Simulation Mode (No Hardware)",

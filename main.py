@@ -677,11 +677,11 @@ class OmegaBatchApp:
         for tab in (self.tab_upload, self.tab_main, self.tab_history, self.tab_connectivity, self.tab_logs, self.tab_master):
             tab.grid(row=0, column=0, sticky="nsew")
 
-        # Inisialisasi Navigasi Sidebar
-        self.nav_items_order = ["upload", "main", "history", "conn", "logs", "master"]
+        # Inisialisasi Navigasi Sidebar (Cetak QR di atas, Upload File tepat di bawahnya)
+        self.nav_items_order = ["main", "upload", "history", "conn", "logs", "master"]
         self.nav_tab_map = {
-            "upload": self.tab_upload,
             "main": self.tab_main,
+            "upload": self.tab_upload,
             "history": self.tab_history,
             "conn": self.tab_connectivity,
             "logs": self.tab_logs,
@@ -691,8 +691,8 @@ class OmegaBatchApp:
         self.nav_btns = {}
 
         nav_labels = [
-            ("upload", tr("nav_upload")),
             ("main", tr("nav_main")),
+            ("upload", tr("nav_upload")),
             ("history", tr("nav_history")),
             ("conn", tr("nav_conn")),
             ("logs", tr("nav_logs")),
@@ -1022,7 +1022,7 @@ class OmegaBatchApp:
 
         tk.Label(
             top_f,
-            text=f"⚠  {tr('alarm_hw_title')}",
+            text=tr('alarm_hw_title'),
             font=("Segoe UI", 11, "bold"),
             fg="#ffffff",
             bg="#dc2626"
@@ -1371,8 +1371,8 @@ class OmegaBatchApp:
         self.cb_upload_filter_status.pack(side=tk.LEFT, padx=(0, 10))
         self.cb_upload_filter_status.bind("<<ComboboxSelected>>", self.on_upload_filter_changed)
 
-        btn_refresh_upload = ttk.Button(f_filter, text="↻", width=3, command=self.refresh_upload_table)
-        btn_refresh_upload.pack(side=tk.LEFT, padx=(0, 10))
+        self.btn_refresh_upload = ttk.Button(f_filter, text=tr("btn_refresh"), style="Toolbar.TButton", command=self.refresh_upload_table)
+        self.btn_refresh_upload.pack(side=tk.LEFT, padx=(0, 10))
 
         # Counter Chip
         self.lbl_upload_stat_chip = tk.Label(f_filter, text="Total: 0 | READY: 0 | OK: 0 | NG: 0 | UNUSED: 0",
@@ -1683,7 +1683,7 @@ class OmegaBatchApp:
     # HELPER METODE SELEKSI PO & BATCH UNTUK TAB PRINT QR (ver5.0)
     # ==============================================================
     def populate_po_batch_selectors(self):
-        """Memperbarui dropdown seleksi PO dan Batch untuk Tab Print QR"""
+        """Memperbarui dropdown seleksi PO dan Batch untuk Tab Print QR tanpa auto-import"""
         if not hasattr(self, 'cb_active_po') or not hasattr(self, 'cb_active_batch'):
             return
         pos = self.data_manager.get_available_pos()
@@ -1691,19 +1691,17 @@ class OmegaBatchApp:
         cur_po = self.cb_active_po.get().strip()
         if cur_po and cur_po in pos:
             self.cb_active_po.set(cur_po)
-        elif pos:
-            self.cb_active_po.set(pos[0])
+            self.on_po_selected()
         else:
             self.cb_active_po.set("")
             self.cb_active_batch.set("")
             self.cb_active_batch['values'] = []
             self.selected_po = ""
             self.selected_batch = ""
+            if hasattr(self, 'btn_init_batch'):
+                self.btn_init_batch.config(state="disabled")
             if hasattr(self, 'lbl_batch_info_chip'):
-                self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_no_file")))
-            return
-
-        self.on_po_selected()
+                self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
 
     def on_po_selected(self, event=None):
         """Dipanggil saat pengguna memilih salah satu nomor PO di Tab Print QR"""
@@ -1716,28 +1714,77 @@ class OmegaBatchApp:
         cur_b = self.cb_active_batch.get().strip()
         if cur_b and cur_b in batches:
             self.cb_active_batch.set(cur_b)
-        elif batches:
-            self.cb_active_batch.set(batches[0])
+            self.on_batch_selected()
         else:
             self.cb_active_batch.set("")
             self.selected_batch = ""
-            return
-
-        self.on_batch_selected()
+            if hasattr(self, 'btn_init_batch'):
+                self.btn_init_batch.config(state="disabled")
+            if hasattr(self, 'lbl_batch_info_chip'):
+                self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
 
     def on_batch_selected(self, event=None):
-        """Dipanggil saat nomor Batch dipilih pada Tab Print QR"""
+        """Dipanggil saat nomor Batch dipilih pada Tab Print QR - menampilkan kesiapan tanpa auto import"""
         if not hasattr(self, 'cb_active_batch'):
             return
         batch_val = self.cb_active_batch.get().strip()
         self.selected_batch = batch_val
-        if self.selected_po and self.selected_batch:
-            self.load_batch_from_master(self.selected_po, self.selected_batch)
+        po_val = getattr(self, 'selected_po', '')
+        if po_val and batch_val:
+            summary = self.data_manager.get_batch_summary(po_val, batch_val)
+            ready_cnt = summary.get('ready', 0)
+            sku_val = summary.get('sku', '-')
+            chip_txt = tr("lbl_batch_ready_count", count=ready_cnt, sku=sku_val)
+            if hasattr(self, 'lbl_batch_info_chip'):
+                self.lbl_batch_info_chip.config(text=self._format_chip_text(chip_txt, max_len=55))
+            if hasattr(self, 'btn_init_batch'):
+                if ready_cnt > 0:
+                    self.btn_init_batch.config(state="normal")
+                else:
+                    self.btn_init_batch.config(state="disabled")
+        else:
+            if hasattr(self, 'btn_init_batch'):
+                self.btn_init_batch.config(state="disabled")
+            if hasattr(self, 'lbl_batch_info_chip'):
+                self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
+
+    def on_init_batch_clicked(self):
+        """Menampilkan dialog konfirmasi inisialisasi batch cetak sesuai permintaan pengguna"""
+        po = self.cb_active_po.get().strip()
+        batch = self.cb_active_batch.get().strip()
+        if not po or not batch:
+            return
+        summary = self.data_manager.get_batch_summary(po, batch)
+        ready_cnt = summary.get('ready', 0)
+        if ready_cnt <= 0:
+            messagebox.showwarning(
+                "Batch Kosong",
+                f"Tidak ada kupon berstatus READY untuk Batch: {batch} (PO: {po}).",
+                parent=self.root
+            )
+            return
+
+        confirm_msg = tr("confirm_init_batch_body", batch=batch, po=po, count=ready_cnt)
+        ans = messagebox.askyesno(
+            tr("confirm_init_batch_title"),
+            confirm_msg,
+            parent=self.root
+        )
+        if not ans:
+            return
+
+        self.load_batch_from_master(po, batch)
 
     def load_batch_from_master(self, po: str, batch: str):
-        """Memuat antrean kupon dari master queue ke memory & tabel cetak untuk PO & Batch terpilih"""
+        """Memuat antrean kupon siap cetak (READY) dari master queue ke memory kerja Tab Print QR"""
         df_batch = self.data_manager.get_master_queue(po=po, batch=batch)
         if df_batch.empty:
+            messagebox.showwarning("Perhatian", "Data antrean master kosong.", parent=self.root)
+            return
+
+        df_ready = df_batch[df_batch["Status"] == "READY"]
+        if df_ready.empty:
+            messagebox.showwarning("Perhatian", f"Semua kupon pada Batch: {batch} sudah selesai diproses.", parent=self.root)
             return
 
         self.selected_po = po
@@ -1745,32 +1792,108 @@ class OmegaBatchApp:
         self.current_filename = f"PO_{po}_Batch_{batch}.xlsx"
         self.current_work_order_id = f"PO_{po}_Batch_{batch}"
         self.df = df_batch
-        self.total_load_data = len(df_batch)
-        self.raw_master_batch_data = df_batch.to_dict('records')
+        self.total_load_data = len(df_ready)
+        self.total_valid_print_data = len(df_ready)
+        self.expected_total_judgments = len(df_ready)
+        self.raw_master_batch_data = df_ready.to_dict('records')
+        self.active_batch_items = list(self.raw_master_batch_data)
+        self.history_records.clear()
 
+        # Bersihkan tabel treeview (tidak memuat ribuan baris kosong di awal sesuai UX ver5.0)
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        self.table_items_data.clear()
+
+        # Siapkan struktur data kupon siap cetak
+        self.batch_item_keys = []
+        for idx, row in enumerate(self.raw_master_batch_data):
+            iid = f"batch_{idx+1}"
+            self.batch_item_keys.append(iid)
+            self.table_items_data[iid] = {
+                'no': idx + 1,
+                'sku': str(row.get("SKU", "-")),
+                'qr': str(row.get("Coupon", "-")),
+                'mat': str(row.get("Material", "-")),
+                'status': tr("status_waiting"),
+                'status_key': "status_waiting",
+                'status_args': {},
+                'r1': "",
+                'r2': ""
+            }
+
+        # Update Card Sedang Diproses dengan kupon pertama
+        first_row = self.raw_master_batch_data[0]
+        self.update_active_coupon_display(
+            coupon=first_row.get("Coupon", "-"),
+            order=1,
+            total=len(df_ready),
+            batch=batch,
+            sku=first_row.get("SKU", "-"),
+            material=first_row.get("Material", "-"),
+            status=tr("status_waiting"),
+            r1="-",
+            r2="-"
+        )
+
+        # Update chip keterangan batch
         summary = self.data_manager.get_batch_summary(po, batch)
-        chip_txt = f"SKU: {summary['sku']} | Mat: {summary['material']} | PO: {po} | Batch: {batch} | Total: {summary['total']} Box"
+        chip_txt = f"SKU: {summary['sku']} | Mat: {summary['material']} | PO: {po} | Batch: {batch} | Total: {len(df_ready)} Box"
         if hasattr(self, 'lbl_batch_info_chip'):
-            self.lbl_batch_info_chip.config(text=self._format_chip_text(chip_txt, max_len=45))
+            self.lbl_batch_info_chip.config(text=self._format_chip_text(chip_txt, max_len=55))
 
-        # Terapkan filter tabel aktif
-        self.apply_table_filter()
-
-        # Update counters & gauge
-        self.count_ok = summary['ok']
-        self.count_ng = summary['ng']
-        self.stat_ok.set(str(self.count_ok))
-        self.stat_ng.set(str(self.count_ng))
-        self.stat_total.set(str(summary['total']))
-        self.current_judgments = summary['ok'] + summary['ng']
-        self.total_valid_print_data = summary['total']
+        # Reset counters & gauge
+        self.count_ok = 0
+        self.count_ng = 0
+        self.stat_ok.set("0")
+        self.stat_ng.set("0")
+        self.stat_total.set(str(len(df_ready)))
+        self.current_judgments = 0
         if hasattr(self, 'draw_progress_gauge'):
-            self.draw_progress_gauge(self.current_judgments, summary['total'], 0)
+            self.draw_progress_gauge(0, len(df_ready), 0)
+
+        # Nonaktifkan selektor agar operator tidak mengganti batch saat proses berjalan
+        self.cb_active_po.config(state="disabled")
+        self.cb_active_batch.config(state="disabled")
+        self.btn_refresh_po_batch.config(state="disabled")
+        self.btn_init_batch.config(state="disabled")
+
+        if hasattr(self, 'btn_batch_print'):
+            self.btn_batch_print.config(state="normal")
 
         # Log & auto start
-        self.log_msg(f"[BATCH SELECT] PO: {po} | Batch: {batch} dimuat ({summary['total']} total, {summary['ready']} ready, {summary['ok']} OK, {summary['ng']} NG, {summary['unused']} UNUSED)")
+        self.log_msg(f"[BATCH INIT] PO: {po} | Batch: {batch} diinisialisasi ({len(df_ready)} siap cetak).")
         threading.Thread(target=self.auto_start_printer, daemon=True).start()
         self.start_warmup_lock(10)
+
+    def update_active_coupon_display(self, coupon: str, order: int = 1, total: int = 0, batch: str = "-", sku: str = "-", material: str = "-", status: str = None, r1: str = None, r2: str = None):
+        """Memperbarui informasi kartu SEDANG DIPROSES (Kupon Aktif Berikutnya) secara thread-safe"""
+        def _upd():
+            if hasattr(self, 'lbl_active_coupon_code'):
+                self.lbl_active_coupon_code.config(text=coupon if coupon else "-")
+            if hasattr(self, 'lbl_active_coupon_sub'):
+                tot_str = f"/{total}" if total > 0 else ""
+                self.lbl_active_coupon_sub.config(text=f"Urut #{order}{tot_str} · Batch {batch} · SKU {sku}")
+            if hasattr(self, 'lbl_active_status_pill') and status is not None:
+                if status in (tr("status_printing"), "SEDANG CETAK", "PRINTING"):
+                    self.lbl_active_status_pill.config(text=status, fg="#1e40af", bg="#dbeafe")
+                elif status in (tr("st_qc_ok"), "OK", "PASS"):
+                    self.lbl_active_status_pill.config(text=status, fg="#166534", bg="#dcfce7")
+                elif status in (tr("st_qc_ng"), "NG", "FAIL"):
+                    self.lbl_active_status_pill.config(text=status, fg="#991b1b", bg="#fee2e2")
+                else:
+                    self.lbl_active_status_pill.config(text=status, fg="#475569", bg="#e2e8f0")
+            if hasattr(self, 'lbl_live_r1') and r1 is not None:
+                self.lbl_live_r1.config(text=f"Reader 1: {r1}")
+            if hasattr(self, 'lbl_live_r2') and r2 is not None:
+                self.lbl_live_r2.config(text=f"Reader 2: {r2}")
+
+        if threading.current_thread() is threading.main_thread():
+            _upd()
+        else:
+            try:
+                self.root.after(0, _upd)
+            except Exception:
+                pass
 
     def set_table_filter(self, filter_mode: str):
         """Menyaring tampilan kupon pada tabel Print QR (SEMUA / OK / NG) sesuai UX Bab 4.3"""
@@ -1797,12 +1920,33 @@ class OmegaBatchApp:
         """Menerapkan filter tabel Print QR tanpa mengubah data master queue"""
         if not hasattr(self, 'tree'):
             return
+        filter_mode = getattr(self, 'active_table_filter', "SEMUA")
+
+        # Jika sudah ada riwayat cetak batch aktif (mode streamlined TERAKHIR)
+        if getattr(self, 'history_records', None):
+            for item in self.tree.get_children():
+                self.tree.delete(item)
+            for r in reversed(self.history_records):
+                st = str(r.get("Status", "OK")).upper()
+                if filter_mode == "OK" and st != "OK":
+                    continue
+                if filter_mode == "NG" and st != "NG":
+                    continue
+                tag = ('ok',) if st == "OK" else ('ng',)
+                st_txt = tr("st_qc_ok") if st == "OK" else tr("st_qc_ng")
+                self.tree.insert(
+                    "", tk.END,
+                    values=(r.get("No"), r.get("SKU"), r.get("QR"), r.get("Matl Code"), st_txt, r.get("Scanner 1", ""), r.get("Scanner 2", "")),
+                    tags=tag
+                )
+            return
+
+        # Fallback jika memuat seluruh data batch (misal dari tes atau mode legacy)
         self.table_items_data.clear()
         for item in self.tree.get_children():
             self.tree.delete(item)
 
         items = getattr(self, 'raw_master_batch_data', [])
-        filter_mode = getattr(self, 'active_table_filter', "SEMUA")
 
         idx_display = 1
         for row in items:
@@ -1889,11 +2033,17 @@ class OmegaBatchApp:
         self.cb_active_batch.pack(side=tk.LEFT, padx=(0, 6))
         self.cb_active_batch.bind("<<ComboboxSelected>>", self.on_batch_selected)
 
-        self.btn_refresh_po_batch = ttk.Button(f_po_batch, text="↻", width=3, command=self.populate_po_batch_selectors)
+        self.btn_refresh_po_batch = ttk.Button(f_po_batch, text=tr("btn_refresh"), style="Toolbar.TButton", command=self.populate_po_batch_selectors)
         self.btn_refresh_po_batch.pack(side=tk.LEFT, padx=(0, 6))
 
+        self.btn_init_batch = ttk.Button(
+            f_po_batch, text=tr("btn_init_batch"), style="Primary.TButton",
+            state="disabled", cursor="hand2", command=self.on_init_batch_clicked
+        )
+        self.btn_init_batch.pack(side=tk.LEFT, padx=(0, 6))
+
         self.lbl_batch_info_chip = tk.Label(
-            f_po_batch, text=self._format_chip_text(tr("lbl_no_file")), font=("Segoe UI", 8, "bold"),
+            f_po_batch, text=self._format_chip_text(tr("lbl_prompt_select_batch")), font=("Segoe UI", 8, "bold"),
             fg="#0f766e", bg="#f0fdfa", relief="flat", bd=0,
             highlightthickness=1, highlightbackground="#99f6e4", padx=8, pady=4
         )
@@ -1910,8 +2060,71 @@ class OmegaBatchApp:
         self.cb_qr = ttk.Combobox(f_compat, textvariable=self.sel_qr)
         self.cb_sku = ttk.Combobox(f_compat, textvariable=self.sel_sku)
 
-        # Quick Filter Pills [SEMUA] [OK] [NG] di sisi kanan baris atas tabel (UX Bab 4.3)
-        f_pills = tk.Frame(card_src, bg="#ffffff")
+        # Card 2: Sedang Diproses (Kupon Aktif Berikutnya yang akan/sedang dicetak)
+        self.card_active_coupon = tk.Frame(
+            left_pane, bg="#ffffff", relief="flat", bd=0,
+            highlightthickness=1, highlightbackground="#cbd5e1", padx=12, pady=10
+        )
+        self.card_active_coupon.pack(fill=tk.X, pady=(0, 8))
+
+        f_proc_top = tk.Frame(self.card_active_coupon, bg="#ffffff")
+        f_proc_top.pack(fill=tk.X)
+
+        self.lbl_proc_title = tk.Label(
+            f_proc_top, text="SEDANG DIPROSES", font=("Segoe UI", 8, "bold"),
+            fg="#64748b", bg="#ffffff"
+        )
+        self.lbl_proc_title.pack(side=tk.LEFT)
+
+        self.lbl_active_status_pill = tk.Label(
+            f_proc_top, text=tr("status_waiting"), font=("Segoe UI", 7, "bold"),
+            fg="#475569", bg="#e2e8f0", padx=8, pady=2
+        )
+        self.lbl_active_status_pill.pack(side=tk.RIGHT)
+
+        # Big active coupon code
+        self.lbl_active_coupon_code = tk.Label(
+            self.card_active_coupon, text="-", font=("Segoe UI", 22, "bold"),
+            fg="#0f172a", bg="#ffffff", anchor="w"
+        )
+        self.lbl_active_coupon_code.pack(anchor="w", pady=(2, 0))
+
+        # Subtitle info: Urut #, Batch, SKU
+        self.lbl_active_coupon_sub = tk.Label(
+            self.card_active_coupon, text="Urut #- · Batch - · SKU -", font=("Segoe UI", 8),
+            fg="#64748b", bg="#ffffff", anchor="w"
+        )
+        self.lbl_active_coupon_sub.pack(anchor="w", pady=(0, 4))
+
+        # Live dual reader feedback row (S1 / S2)
+        f_readers_live = tk.Frame(self.card_active_coupon, bg="#ffffff")
+        f_readers_live.pack(fill=tk.X, pady=(2, 0))
+
+        self.lbl_live_r1 = tk.Label(
+            f_readers_live, text="Reader 1: -", font=("Segoe UI", 8, "bold"),
+            fg="#334155", bg="#f8fafc", relief="flat", highlightthickness=1, highlightbackground="#e2e8f0",
+            padx=8, pady=3
+        )
+        self.lbl_live_r1.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.lbl_live_r2 = tk.Label(
+            f_readers_live, text="Reader 2: -", font=("Segoe UI", 8, "bold"),
+            fg="#334155", bg="#f8fafc", relief="flat", highlightthickness=1, highlightbackground="#e2e8f0",
+            padx=8, pady=3
+        )
+        self.lbl_live_r2.pack(side=tk.LEFT)
+
+        # Baris Header Tabel & Quick Filter Pills [SEMUA] [OK] [NG]
+        f_table_hdr = tk.Frame(left_pane, bg="#f1f5f9")
+        f_table_hdr.pack(fill=tk.X, pady=(0, 4))
+
+        self.lbl_table_terakhir = tk.Label(
+            f_table_hdr, text="TERAKHIR (PRODUK SELESAI)", font=("Segoe UI", 8, "bold"),
+            fg="#475569", bg="#f1f5f9"
+        )
+        self.lbl_table_terakhir.pack(side=tk.LEFT)
+
+        f_pills = tk.Frame(f_table_hdr, bg="#f1f5f9")
         f_pills.pack(side=tk.RIGHT)
 
         self.btn_filter_all = tk.Button(
@@ -1935,7 +2148,7 @@ class OmegaBatchApp:
         )
         self.btn_filter_ng.pack(side=tk.LEFT, padx=(0, 2))
 
-        # Card 2: Tabel Data Full-Width dengan Scrollbar
+        # Card 3: Tabel Data Full-Width dengan Scrollbar
         card_table = tk.Frame(
             left_pane, bg="#ffffff", relief="flat", bd=0,
             highlightthickness=1, highlightbackground="#cbd5e1", highlightcolor="#cbd5e1"
@@ -3587,16 +3800,19 @@ class OmegaBatchApp:
             return messagebox.showwarning("Sedang Berjalan", "Proses cetak batch sedang berlangsung!")
 
         all_items = self.tree.get_children()
-        if not all_items: return messagebox.showwarning("!", "Tabel Kosong!")
-
-        # Filter hanya data yang BUKAN duplikat, BELUM pernah selesai di-judge, dan BUKAN UNUSED
-        items_to_print = [
-            it for it in all_items 
-            if 'duplicate' not in self.tree.item(it, 'tags')
-            and 'ok' not in self.tree.item(it, 'tags')
-            and 'ng' not in self.tree.item(it, 'tags')
-            and 'unused' not in self.tree.item(it, 'tags')
-        ]
+        if getattr(self, 'batch_item_keys', None):
+            items_to_print = list(self.batch_item_keys)
+        elif all_items:
+            # Filter hanya data yang BUKAN duplikat, BELUM pernah selesai di-judge, dan BUKAN UNUSED
+            items_to_print = [
+                it for it in all_items 
+                if 'duplicate' not in self.tree.item(it, 'tags')
+                and 'ok' not in self.tree.item(it, 'tags')
+                and 'ng' not in self.tree.item(it, 'tags')
+                and 'unused' not in self.tree.item(it, 'tags')
+            ]
+        else:
+            return messagebox.showwarning("!", "Tabel Kosong!")
 
         if not items_to_print:
             po_txt = getattr(self, 'selected_po', '-')
@@ -3671,11 +3887,11 @@ class OmegaBatchApp:
                 self.send_and_read("STOP")
         else:
             if getattr(self, 'last_stop_btn_state', False):
-                self.log_msg("⚠️ [PERINGATAN] Tombol Stop fisik di panel PLC masih aktif (DI 4 ON). Lepaskan tombol sebelum melanjutkan.")
+                self.log_msg("[PERINGATAN] Tombol Stop fisik di panel PLC masih aktif (DI 4 ON). Lepaskan tombol sebelum melanjutkan.")
                 messagebox.showwarning("Tombol Stop Aktif", "Tombol Stop pada panel PLC masih dalam posisi tertekan!\nLepaskan tombol terlebih dahulu untuk melanjutkan.", parent=self.root)
                 return
             if not self.is_simulation.get() and not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
-                self.log_msg("⚠️ [PERINGATAN] Scanner Keyence belum terhubung. Hubungkan scanner terlebih dahulu sebelum melanjutkan batch.")
+                self.log_msg("[PERINGATAN] Scanner Keyence belum terhubung. Hubungkan scanner terlebih dahulu sebelum melanjutkan batch.")
                 messagebox.showwarning("Scanner Terputus", "Scanner Keyence belum terhubung!\nHubungkan scanner terlebih dahulu untuk melanjutkan batch.", parent=self.root)
                 return
             self.pause_requested = False
@@ -3877,6 +4093,17 @@ class OmegaBatchApp:
                     txt_qr  = str(val[2])
                     txt_mat = str(val[3])
 
+                # Update live card Sedang Diproses dengan status SEDANG CETAK
+                def _upd_card_printing(c=txt_qr, no=item_no, tot=self.expected_total_judgments, b=getattr(self, 'selected_batch', '-'), s=txt_sku, m=txt_mat):
+                    self.update_active_coupon_display(
+                        coupon=c, order=no, total=tot, batch=b, sku=s, material=m,
+                        status=tr("status_printing")
+                    )
+                try:
+                    self.root.after(0, _upd_card_printing)
+                except Exception:
+                    pass
+
                 # 3. Kirim MFD ke Printer dengan Auto-Retry & Auto-Pause jika jaringan terputus
                 mfd_payload = f"MFD|SKU01:{txt_sku}|QRC02:{txt_qr}|MAT03:{txt_mat}\r\n"
                 send_success = False
@@ -3943,10 +4170,12 @@ class OmegaBatchApp:
                 self.data_manager.record_single_coupon(txt_qr, source_file=self.current_filename)
                 def _add_to_queue(it=item):
                     try:
-                        self.tree.item(it, tags=('waiting',))
-                        st_txt = tr("st_in_queue")
-                        self.tree.set(it, "status", st_txt)
+                        if it in self.tree.get_children():
+                            self.tree.item(it, tags=('waiting',))
+                            st_txt = tr("st_in_queue")
+                            self.tree.set(it, "status", st_txt)
                         if it in self.table_items_data:
+                            st_txt = tr("st_in_queue")
                             self.table_items_data[it]['status'] = st_txt
                             self.table_items_data[it]['status_key'] = "st_in_queue"
                             self.table_items_data[it]['status_args'] = {}
@@ -4429,13 +4658,20 @@ class OmegaBatchApp:
                 self.log_msg(f"[OK] No.{box_no} (S1: {s1_str} | S2: {s2_str})")
             else:
                 self.log_msg(f"[OK] No.{box_no}")
-            self.tree.item(item_id, tags=('ok',))
             st_ok_txt = tr("st_qc_ok")
-            self.tree.set(item_id, "status", st_ok_txt)
+            if item_id in self.tree.get_children():
+                self.tree.item(item_id, tags=('ok',))
+                self.tree.set(item_id, "status", st_ok_txt)
+                self.tree.set(item_id, "r1", s1_str)
+                self.tree.set(item_id, "r2", s2_str)
+            else:
+                self.tree.insert("", 0, iid=item_id, values=(box_no, box_sku, box_qr, box_mat, st_ok_txt, s1_str, s2_str), tags=('ok',))
             if item_id in self.table_items_data:
                 self.table_items_data[item_id]['status'] = st_ok_txt
                 self.table_items_data[item_id]['status_key'] = "st_qc_ok"
                 self.table_items_data[item_id]['status_args'] = {}
+                self.table_items_data[item_id]['r1'] = s1_str
+                self.table_items_data[item_id]['r2'] = s2_str
         else:
             self.count_ng += 1 
             self.consecutive_ng_count += 1
@@ -4443,13 +4679,20 @@ class OmegaBatchApp:
                 self.log_msg(f"[NG] No.{box_no} (S1: {s1_str} | S2: {s2_str})")
             else:
                 self.log_msg(f"[NG] No.{box_no}")
-            self.tree.item(item_id, tags=('ng',))
             st_ng_txt = tr("st_qc_ng")
-            self.tree.set(item_id, "status", st_ng_txt)
+            if item_id in self.tree.get_children():
+                self.tree.item(item_id, tags=('ng',))
+                self.tree.set(item_id, "status", st_ng_txt)
+                self.tree.set(item_id, "r1", s1_str)
+                self.tree.set(item_id, "r2", s2_str)
+            else:
+                self.tree.insert("", 0, iid=item_id, values=(box_no, box_sku, box_qr, box_mat, st_ng_txt, s1_str, s2_str), tags=('ng',))
             if item_id in self.table_items_data:
                 self.table_items_data[item_id]['status'] = st_ng_txt
                 self.table_items_data[item_id]['status_key'] = "st_qc_ng"
                 self.table_items_data[item_id]['status_args'] = {}
+                self.table_items_data[item_id]['r1'] = s1_str
+                self.table_items_data[item_id]['r2'] = s2_str
             self.schedule_box_rejection(box_no)
             self.ng_list.append(item_id) 
             
@@ -4465,6 +4708,42 @@ class OmegaBatchApp:
         
         # TINGKATKAN COUNTER JUDGEMENT SEBELUM UPDATE LIVE STATS
         self.current_judgments += 1
+
+        # Update live feedback di kartu SEDANG DIPROSES
+        next_coupon = "-"
+        next_order = self.current_judgments + 1
+        next_sku = box_sku
+        next_mat = box_mat
+        next_batch = getattr(self, 'selected_batch', '-')
+        next_status = tr("status_waiting")
+        if self.waiting_queue:
+            next_id = self.waiting_queue[0]
+            next_row = self.table_items_data.get(next_id, {})
+            next_coupon = next_row.get('qr', '-')
+            next_order = next_row.get('no', next_order)
+            next_sku = next_row.get('sku', next_sku)
+            next_status = tr("status_printing")
+        elif self.current_judgments < self.expected_total_judgments and hasattr(self, 'raw_master_batch_data') and self.current_judgments < len(self.raw_master_batch_data):
+            next_r = self.raw_master_batch_data[self.current_judgments]
+            next_coupon = next_r.get('Coupon', '-')
+            next_sku = next_r.get('SKU', next_sku)
+            next_mat = next_r.get('Material', next_mat)
+            next_status = tr("status_waiting")
+        elif self.current_judgments >= self.expected_total_judgments:
+            next_coupon = "SELESAI"
+            next_status = "SELESAI"
+
+        self.update_active_coupon_display(
+            coupon=next_coupon,
+            order=next_order,
+            total=self.expected_total_judgments,
+            batch=next_batch,
+            sku=next_sku,
+            material=next_mat,
+            status=next_status,
+            r1=s1_str,
+            r2=s2_str
+        )
 
         self.update_live_stats()
         self.update_queue_ui()
@@ -4715,17 +4994,25 @@ class OmegaBatchApp:
                         self.send_and_read("RESET|2")
                     threading.Thread(target=_printer_cleanup, daemon=True).start()
 
+                    # Hapus data batch yang selesai dari antrean master (ver5.0)
+                    if po_cur and batch_cur:
+                        try:
+                            self.data_manager.clear_master_items(po=po_cur, batch=batch_cur)
+                            self.log_msg(f"-> [MASTER QUEUE] Batch {batch_cur} (PO: {po_cur}) berhasil disinkronisasi & dihapus dari antrean master.")
+                        except Exception as e_del:
+                            self.log_msg(f"-> [MASTER QUEUE WARNING] Gagal menghapus batch dari antrean: {e_del}")
+
                     po_disp = po_cur if po_cur else "-"
                     batch_disp = batch_cur if batch_cur else "-"
-                    info_msg = tr("msg_batch_completed_body", po=po_disp, batch=batch_disp, ok=self.count_ok, ng=self.count_ng, path=msg_or_path)
-                    if total_unused > 0:
-                        info_msg += f"\nTotal UNUSED: {total_unused}"
-                    messagebox.showinfo(tr("msg_batch_completed_title"), info_msg, parent=self.root)
-
-                    # Refresh master queue dan selektor
-                    if hasattr(self, 'refresh_upload_table'):
-                        self.refresh_upload_table()
-                    self.populate_po_batch_selectors()
+                    self.show_completion_interactive_dialog(
+                        po=po_disp,
+                        batch=batch_disp,
+                        total=target_total,
+                        ok=self.count_ok,
+                        ng=self.count_ng,
+                        report_path=msg_or_path,
+                        records=records
+                    )
                 else:
                     self.log_msg(f"ERROR Export Excel: {msg_or_path}")
             try:
@@ -4734,6 +5021,153 @@ class OmegaBatchApp:
                 pass
 
         threading.Thread(target=_worker_save, daemon=True).start()
+
+    def show_completion_interactive_dialog(self, po: str, batch: str, total: int, ok: int, ng: int, report_path: str = "", records: list = None):
+        """Menampilkan popup interaktif 'PRODUKSI SELESAI' sesuai spesifikasi Screenshot 4 ver5.0"""
+        records = records or []
+        dlg = tk.Toplevel(self.root)
+        dlg.title(tr("msg_batch_completed_interactive_title"))
+        dlg.geometry("480x240")
+        dlg.resizable(False, False)
+        dlg.configure(bg="#ffffff")
+        dlg.transient(self.root)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+
+        try:
+            dlg.update_idletasks()
+            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 240
+            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 120
+            dlg.geometry(f"+{x}+{y}")
+        except Exception:
+            pass
+
+        # 1. Header Gelap (Dark Banner, flat industrial, no text-based icon)
+        f_hdr = tk.Frame(dlg, bg="#1e293b", padx=16, pady=12)
+        f_hdr.pack(fill=tk.X)
+        lbl_hdr = tk.Label(
+            f_hdr, text=tr("msg_batch_completed_interactive_title"),
+            font=("Segoe UI", 11, "bold"), fg="#ffffff", bg="#1e293b"
+        )
+        lbl_hdr.pack(anchor="w")
+
+        # 2. Body Text
+        f_body = tk.Frame(dlg, bg="#ffffff", padx=18, pady=16)
+        f_body.pack(fill=tk.BOTH, expand=True)
+
+        body_msg = (
+            f"Seluruh {total} produk di batch ini sudah diproses.\n"
+            f"Unduh laporannya, atau lakukan Muat Data Baru untuk batch berikutnya."
+        )
+        lbl_body = tk.Label(
+            f_body, text=body_msg,
+            font=("Segoe UI", 9), fg="#334155", bg="#ffffff",
+            justify="left", anchor="w"
+        )
+        lbl_body.pack(fill=tk.X, pady=(4, 8))
+
+        # 3. Baris Tombol Aksi
+        f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=12, highlightthickness=1, highlightbackground="#e2e8f0")
+        f_btns.pack(fill=tk.X, side=tk.BOTTOM)
+
+        def _do_download_report():
+            default_fn = f"Report_PO_{po}_Batch_{batch}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+            fp = filedialog.asksaveasfilename(
+                parent=dlg,
+                title=tr("btn_download_report"),
+                initialfile=default_fn,
+                defaultextension=".csv",
+                filetypes=[("CSV Files", "*.csv"), ("All Files", "*.*")]
+            )
+            if fp:
+                if self.data_manager.export_batch_records_csv(records, fp):
+                    messagebox.showinfo("Sukses", f"Laporan CSV berhasil diunduh ke:\n{fp}", parent=dlg)
+
+        def _do_load_new_batch():
+            dlg.destroy()
+            self.reset_print_screen()
+            if hasattr(self, 'cb_active_po'):
+                self.cb_active_po.focus_set()
+
+        def _do_close():
+            dlg.destroy()
+            self.reset_print_screen()
+
+        btn_dl = ttk.Button(f_btns, text=tr("btn_download_report"), style="Toolbar.TButton", command=_do_download_report)
+        btn_dl.pack(side=tk.LEFT, padx=(0, 6))
+
+        btn_load = ttk.Button(f_btns, text=tr("btn_load_new_batch"), style="Toolbar.TButton", command=_do_load_new_batch)
+        btn_load.pack(side=tk.LEFT)
+
+        btn_ok = ttk.Button(f_btns, text="OK", style="Primary.TButton", width=10, command=_do_close)
+        btn_ok.pack(side=tk.RIGHT)
+
+    def reset_print_screen(self):
+        """Membersihkan layar Tab Print QR ke kondisi siap setelah batch selesai atau dibatalkan"""
+        self.cancel_warmup_lock()
+        self.df = None
+        self.current_filename = ""
+        self.current_work_order_id = ""
+        self.selected_po = ""
+        self.selected_batch = ""
+        self.total_load_data = 0
+        self.total_valid_print_data = 0
+        self.raw_master_batch_data = []
+        self.active_batch_items = []
+        self.batch_item_keys = []
+        self.history_records.clear()
+        self.waiting_queue.clear()
+        self.table_items_data.clear()
+
+        if hasattr(self, 'tree'):
+            for item in self.tree.get_children():
+                self.tree.delete(item)
+
+        # Reset Card Sedang Diproses
+        self.update_active_coupon_display(
+            coupon="-",
+            order=0,
+            total=0,
+            batch="-",
+            sku="-",
+            material="-",
+            status=tr("status_waiting"),
+            r1="-",
+            r2="-"
+        )
+
+        # Reset counters & gauge
+        self.count_ok = 0
+        self.count_ng = 0
+        self.current_judgments = 0
+        self.stat_ok.set("0")
+        self.stat_ng.set("0")
+        self.stat_total.set("0")
+        if hasattr(self, 'draw_progress_gauge'):
+            self.draw_progress_gauge(0, 0, 0)
+
+        # Pulihkan selektor PO & Batch
+        if hasattr(self, 'cb_active_po'):
+            self.cb_active_po.config(state="readonly")
+        if hasattr(self, 'cb_active_batch'):
+            self.cb_active_batch.config(state="readonly")
+        if hasattr(self, 'btn_refresh_po_batch'):
+            self.btn_refresh_po_batch.config(state="normal")
+        if hasattr(self, 'btn_init_batch'):
+            self.btn_init_batch.config(state="disabled")
+        if hasattr(self, 'btn_batch_print'):
+            self.btn_batch_print.config(state="disabled")
+
+        if hasattr(self, 'lbl_batch_info_chip'):
+            self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
+
+        self.populate_po_batch_selectors()
+        if hasattr(self, 'refresh_upload_table'):
+            self.refresh_upload_table()
+        self.set_system_status("READY")
+        self.log_msg("-> Layar Print QR dibersihkan dan siap untuk batch berikutnya.")
 
     def save_current_checkpoint(self):
         """Fitur checkpoint dinonaktifkan pada ver5.0"""
@@ -5441,7 +5875,7 @@ class OmegaBatchApp:
             if is_bypass_active != prev_bypass:
                 self.panel_bypass_mode = is_bypass_active
                 if is_bypass_active:
-                    self.log_msg("⚠️ [PANEL FISIK PLC] Mode BYPASS / MANUAL AKTIF di panel! Interlock software dilepas.")
+                    self.log_msg("[PANEL FISIK PLC] Mode BYPASS / MANUAL AKTIF di panel! Interlock software dilepas.")
                 else:
                     self.log_msg("-> [PANEL FISIK PLC] Mode AUTO aktif kembali di panel. Interlock software kembali aktif.")
             is_bypass = self.panel_bypass_mode
@@ -6338,6 +6772,11 @@ class OmegaBatchApp:
             # Tab 1: Main Production / Cetak QR
             if hasattr(self, 'lbl_po_selector'): self.lbl_po_selector.config(text=tr("lbl_po_selector"))
             if hasattr(self, 'lbl_batch_selector'): self.lbl_batch_selector.config(text=tr("lbl_batch_selector"))
+            if hasattr(self, 'btn_refresh_upload'): self.btn_refresh_upload.config(text=tr("btn_refresh"))
+            if hasattr(self, 'btn_refresh_po_batch'): self.btn_refresh_po_batch.config(text=tr("btn_refresh"))
+            if hasattr(self, 'btn_init_batch'): self.btn_init_batch.config(text=tr("btn_init_batch"))
+            if hasattr(self, 'lbl_proc_title'): self.lbl_proc_title.config(text="SEDANG DIPROSES" if i18n.get_lang() == "id" else "CURRENTLY PROCESSING")
+            if hasattr(self, 'lbl_table_terakhir'): self.lbl_table_terakhir.config(text="TERAKHIR (PRODUK SELESAI)" if i18n.get_lang() == "id" else "RECENT (FINISHED PRODUCTS)")
             if hasattr(self, 'btn_filter_all'): self.btn_filter_all.config(text=tr("btn_filter_all"))
             if hasattr(self, 'btn_filter_ok'): self.btn_filter_ok.config(text=tr("btn_filter_ok"))
             if hasattr(self, 'btn_filter_ng'): self.btn_filter_ng.config(text=tr("btn_filter_ng"))

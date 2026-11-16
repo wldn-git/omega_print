@@ -430,6 +430,16 @@ class DataManager:
             print(f"Error exporting rejected rows: {e}")
             return False
 
+    def export_batch_records_csv(self, records: list, target_filepath: str) -> bool:
+        """Mengekspor daftar kupon hasil produksi batch ke file CSV"""
+        try:
+            df = pd.DataFrame(records)
+            df.to_csv(target_filepath, index=False, encoding='utf-8')
+            return True
+        except Exception as e:
+            print(f"Error exporting batch records CSV: {e}")
+            return False
+
     def get_master_queue(self, po: str = None, batch: str = None, status: str = None) -> pd.DataFrame:
         """Mengambil data antrean master berdasarkan filter PO, Batch, dan/atau Status"""
         self.ensure_master_queue()
