@@ -187,11 +187,18 @@ class AuthManager:
                 users[username] = user
                 self._save_users(users)
 
+            user_perms = user.get("permissions", self.get_default_permissions(user.get("role", "operator")))
+            if isinstance(user_perms, dict) and "pages" in user_perms:
+                pages = list(user_perms.get("pages", []))
+                if "main" in pages and "upload" not in pages:
+                    pages.insert(0, "upload")
+                    user_perms["pages"] = pages
+
             user_info = {
                 "username": username,
                 "role": user.get("role", "operator"),
                 "name": user.get("name", username),
-                "permissions": user.get("permissions", self.get_default_permissions(user.get("role", "operator")))
+                "permissions": user_perms
             }
             return True, user_info, "Login berhasil."
         else:
@@ -286,6 +293,11 @@ class AuthManager:
             perms = udata.get("permissions")
             if not perms:
                 perms = self.get_default_permissions(role)
+            elif isinstance(perms, dict) and "pages" in perms:
+                pages = list(perms.get("pages", []))
+                if "main" in pages and "upload" not in pages:
+                    pages.insert(0, "upload")
+                    perms["pages"] = pages
             result.append({
                 "username": uname,
                 "name": udata.get("name", uname),

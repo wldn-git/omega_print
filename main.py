@@ -1145,13 +1145,15 @@ class OmegaBatchApp:
         if not perms or not isinstance(perms, dict):
             perms = self.auth_manager.get_default_permissions(role)
 
-        allowed_pages = perms.get("pages", ["main", "history", "logs"])
-        allowed_feats = perms.get("features", ["export_csv"])
+        allowed_pages = list(perms.get("pages", ["upload", "main", "history", "logs"]))
+        if "main" in allowed_pages and "upload" not in allowed_pages:
+            allowed_pages.insert(0, "upload")
+        allowed_feats = list(perms.get("features", ["export_csv"]))
         if role == "developer":
-            allowed_pages = ["main", "history", "conn", "logs", "master"]
+            allowed_pages = ["upload", "main", "history", "conn", "logs", "master"]
             allowed_feats = ["export_csv", "fetch_api", "simulation_mode", "manage_users", "developer_tools"]
         elif role == "admin":
-            allowed_pages = ["main", "history", "conn", "logs", "master"]
+            allowed_pages = ["upload", "main", "history", "conn", "logs", "master"]
             allowed_feats = ["export_csv", "fetch_api", "manage_users"]
 
         # 1. Update Judul Jendela & Header Badge
@@ -1872,6 +1874,12 @@ class OmegaBatchApp:
 
         self.btn_refresh_po_batch = ttk.Button(f_po_batch, text="↻", width=3, command=self.populate_po_batch_selectors)
         self.btn_refresh_po_batch.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_go_upload = ttk.Button(
+            f_po_batch, text=tr("btn_nav_upload_shortcut"), style="Toolbar.TButton",
+            cursor="hand2", command=lambda: self.switch_nav("upload")
+        )
+        self.btn_go_upload.pack(side=tk.LEFT, padx=(0, 6))
 
         self.lbl_batch_info_chip = tk.Label(
             f_po_batch, text=self._format_chip_text(tr("lbl_no_file")), font=("Segoe UI", 8, "bold"),
@@ -6315,6 +6323,7 @@ class OmegaBatchApp:
             # Tab 1: Main Production / Cetak QR
             if hasattr(self, 'lbl_po_selector'): self.lbl_po_selector.config(text=tr("lbl_po_selector"))
             if hasattr(self, 'lbl_batch_selector'): self.lbl_batch_selector.config(text=tr("lbl_batch_selector"))
+            if hasattr(self, 'btn_go_upload'): self.btn_go_upload.config(text=tr("btn_nav_upload_shortcut"))
             if hasattr(self, 'btn_filter_all'): self.btn_filter_all.config(text=tr("btn_filter_all"))
             if hasattr(self, 'btn_filter_ok'): self.btn_filter_ok.config(text=tr("btn_filter_ok"))
             if hasattr(self, 'btn_filter_ng'): self.btn_filter_ng.config(text=tr("btn_filter_ng"))
@@ -6481,6 +6490,7 @@ class OmegaBatchApp:
             self.user_tree.delete(item)
 
         page_names = {
+            "upload": tr("pname_upload"),
             "main": tr("pname_main"),
             "history": tr("pname_history"),
             "conn": tr("pname_conn"),
