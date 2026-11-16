@@ -248,6 +248,7 @@ TRANSLATIONS = {
         "hcol_total_ok": "Total OK",
         "hcol_total_ng": "Total NG",
         "hcol_unused": "Unused",
+        "hcol_report": "Laporan",
         "hcol_ng_level": "Unused",
 
         # --- Tab 3: Koneksi (Connectivity) ---
@@ -686,6 +687,7 @@ TRANSLATIONS = {
         "hcol_total_ok": "Total OK",
         "hcol_total_ng": "Total NG",
         "hcol_unused": "Unused",
+        "hcol_report": "Report",
         "hcol_ng_level": "Unused",
 
         # --- Tab 3: Koneksi (Connectivity) ---

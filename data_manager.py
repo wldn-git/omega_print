@@ -502,6 +502,35 @@ class DataManager:
         batches = sorted(list(set(str(x).strip() for x in df['Batch'] if str(x).strip() and str(x).strip() != "-")))
         return batches
 
+    def get_pos_for_batch(self, batch: str, status: str = None) -> list:
+        """Mendapatkan daftar nomor PO unik yang berelasi dengan nomor Batch tertentu"""
+        if not batch:
+            return []
+        df = self.get_master_queue(batch=batch, status=status)
+        if df.empty or 'PO' not in df.columns:
+            return []
+        pos = sorted(list(set(str(x).strip() for x in df['PO'] if str(x).strip() and str(x).strip() != "-")))
+        return pos
+
+    def export_history_batch_csv(self, report_relative_path: str, target_csv: str) -> bool:
+        """Mengekspor data kupon produksi dari berkas Excel riwayat ke berkas CSV"""
+        try:
+            full_path = os.path.abspath(os.path.join(self.history_dir, str(report_relative_path)))
+            if not os.path.exists(full_path):
+                return False
+            # Baca data produksi dari lembar kerja Excel (baris ke-8 ke bawah)
+            try:
+                df = pd.read_excel(full_path, sheet_name=0, skiprows=8)
+            except Exception:
+                df = pd.read_excel(full_path, sheet_name=0)
+            if 'Cycle' in df.columns:
+                df = df.drop(columns=['Cycle'])
+            df.to_csv(target_csv, index=False, encoding='utf-8')
+            return True
+        except Exception as e:
+            print(f"Error exporting history batch CSV: {e}")
+            return False
+
     def get_batch_summary(self, po: str, batch: str) -> dict:
         """Mengambil ringkasan data untuk PO dan Batch tertentu"""
         df = self.get_master_queue(po=po, batch=batch)

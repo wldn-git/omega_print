@@ -1687,15 +1687,28 @@ class OmegaBatchApp:
         if not hasattr(self, 'cb_active_po') or not hasattr(self, 'cb_active_batch'):
             return
         pos = self.data_manager.get_available_pos()
+        batches = self.data_manager.get_available_batches()
         self.cb_active_po['values'] = pos
+        self.cb_active_batch['values'] = batches
+
         cur_po = self.cb_active_po.get().strip()
-        if cur_po and cur_po in pos:
-            self.cb_active_po.set(cur_po)
+        cur_batch = self.cb_active_batch.get().strip()
+
+        if cur_po and cur_po in pos and cur_batch and cur_batch in batches:
+            self.on_batch_selected()
+        elif cur_po and cur_po in pos:
             self.on_po_selected()
+        elif cur_batch and cur_batch in batches:
+            self.on_batch_selected()
+        elif len(pos) == 1 and len(batches) == 1:
+            self.cb_active_po.set(pos[0])
+            self.cb_active_batch.set(batches[0])
+            self.selected_po = pos[0]
+            self.selected_batch = batches[0]
+            self.on_batch_selected()
         else:
             self.cb_active_po.set("")
             self.cb_active_batch.set("")
-            self.cb_active_batch['values'] = []
             self.selected_po = ""
             self.selected_batch = ""
             if hasattr(self, 'btn_init_batch'):
@@ -1704,49 +1717,83 @@ class OmegaBatchApp:
                 self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
 
     def on_po_selected(self, event=None):
-        """Dipanggil saat pengguna memilih salah satu nomor PO di Tab Print QR"""
+        """Dipanggil saat pengguna memilih nomor PO - otomatis menyelaraskan dan memfilter nomor Batch"""
+        if getattr(self, '_syncing_po_batch', False):
+            return
         if not hasattr(self, 'cb_active_po') or not hasattr(self, 'cb_active_batch'):
             return
-        po_val = self.cb_active_po.get().strip()
-        self.selected_po = po_val
-        batches = self.data_manager.get_available_batches(po=po_val)
-        self.cb_active_batch['values'] = batches
-        cur_b = self.cb_active_batch.get().strip()
-        if cur_b and cur_b in batches:
-            self.cb_active_batch.set(cur_b)
-            self.on_batch_selected()
-        else:
-            self.cb_active_batch.set("")
-            self.selected_batch = ""
-            if hasattr(self, 'btn_init_batch'):
-                self.btn_init_batch.config(state="disabled")
-            if hasattr(self, 'lbl_batch_info_chip'):
-                self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
+        self._syncing_po_batch = True
+        try:
+            po_val = self.cb_active_po.get().strip()
+            self.selected_po = po_val
+            batches = self.data_manager.get_available_batches(po=po_val) if po_val else self.data_manager.get_available_batches()
+            self.cb_active_batch['values'] = batches
+            cur_b = self.cb_active_batch.get().strip()
+
+            if len(batches) == 1:
+                # Hanya ada 1 batch untuk PO ini -> otomatis pilih batch tersebut
+                self.cb_active_batch.set(batches[0])
+                self.selected_batch = batches[0]
+                self._update_selected_batch_info(po_val, batches[0])
+            elif cur_b and cur_b in batches:
+                self.cb_active_batch.set(cur_b)
+                self.selected_batch = cur_b
+                self._update_selected_batch_info(po_val, cur_b)
+            else:
+                self.cb_active_batch.set("")
+                self.selected_batch = ""
+                if hasattr(self, 'btn_init_batch'):
+                    self.btn_init_batch.config(state="disabled")
+                if hasattr(self, 'lbl_batch_info_chip'):
+                    self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
+        finally:
+            self._syncing_po_batch = False
 
     def on_batch_selected(self, event=None):
-        """Dipanggil saat nomor Batch dipilih pada Tab Print QR - menampilkan kesiapan tanpa auto import"""
+        """Dipanggil saat nomor Batch dipilih - otomatis mengisi nomor PO yang berelasi dan menampilkan kesiapan"""
+        if getattr(self, '_syncing_po_batch', False):
+            return
         if not hasattr(self, 'cb_active_batch'):
             return
-        batch_val = self.cb_active_batch.get().strip()
-        self.selected_batch = batch_val
-        po_val = getattr(self, 'selected_po', '')
-        if po_val and batch_val:
-            summary = self.data_manager.get_batch_summary(po_val, batch_val)
-            ready_cnt = summary.get('ready', 0)
-            sku_val = summary.get('sku', '-')
-            chip_txt = tr("lbl_batch_ready_count", count=ready_cnt, sku=sku_val)
-            if hasattr(self, 'lbl_batch_info_chip'):
-                self.lbl_batch_info_chip.config(text=self._format_chip_text(chip_txt, max_len=55))
-            if hasattr(self, 'btn_init_batch'):
-                if ready_cnt > 0:
-                    self.btn_init_batch.config(state="normal")
-                else:
+        self._syncing_po_batch = True
+        try:
+            batch_val = self.cb_active_batch.get().strip()
+            self.selected_batch = batch_val
+
+            # Hubungkan batch dengan PO secara otomatis jika belum cocok
+            if batch_val:
+                pos = self.data_manager.get_pos_for_batch(batch_val)
+                cur_po = self.cb_active_po.get().strip()
+                if pos and (not cur_po or cur_po not in pos):
+                    self.cb_active_po.set(pos[0])
+                    self.selected_po = pos[0]
+                    # Update daftar batch untuk PO ini
+                    self.cb_active_batch['values'] = self.data_manager.get_available_batches(po=pos[0])
+                    self.cb_active_batch.set(batch_val)
+                elif cur_po:
+                    self.selected_po = cur_po
+
+            po_val = getattr(self, 'selected_po', '')
+            if po_val and batch_val:
+                self._update_selected_batch_info(po_val, batch_val)
+            else:
+                if hasattr(self, 'btn_init_batch'):
                     self.btn_init_batch.config(state="disabled")
-        else:
-            if hasattr(self, 'btn_init_batch'):
-                self.btn_init_batch.config(state="disabled")
-            if hasattr(self, 'lbl_batch_info_chip'):
-                self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
+                if hasattr(self, 'lbl_batch_info_chip'):
+                    self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
+        finally:
+            self._syncing_po_batch = False
+
+    def _update_selected_batch_info(self, po_val, batch_val):
+        """Helper untuk memperbarui tampilan info chip dan status tombol Inisialisasi Batch"""
+        summary = self.data_manager.get_batch_summary(po_val, batch_val)
+        ready_cnt = summary.get('ready', 0)
+        sku_val = summary.get('sku', '-')
+        chip_txt = tr("lbl_batch_ready_count", count=ready_cnt, sku=sku_val)
+        if hasattr(self, 'lbl_batch_info_chip'):
+            self.lbl_batch_info_chip.config(text=self._format_chip_text(chip_txt, max_len=55))
+        if hasattr(self, 'btn_init_batch'):
+            self.btn_init_batch.config(state="normal" if ready_cnt > 0 else "disabled")
 
     def on_init_batch_clicked(self):
         """Menampilkan dialog konfirmasi inisialisasi batch cetak sesuai permintaan pengguna"""
@@ -2834,8 +2881,8 @@ class OmegaBatchApp:
 
         self.hist_tree = ttk.Treeview(
             hist_card,
-            columns=("waktu_mulai", "waktu_selesai", "durasi", "file_src", "load", "total_print", "total_ok", "total_ng", "unused", "file_rep"), 
-            displaycolumns=("waktu_mulai", "waktu_selesai", "durasi", "file_src", "load", "total_print", "total_ok", "total_ng", "unused"),
+            columns=("waktu_mulai", "waktu_selesai", "durasi", "file_src", "load", "total_print", "total_ok", "total_ng", "unused", "laporan", "file_rep"), 
+            displaycolumns=("waktu_mulai", "waktu_selesai", "durasi", "file_src", "load", "total_print", "total_ok", "total_ng", "unused", "laporan"),
             show='headings', height=10
         )
                                       
@@ -2848,19 +2895,24 @@ class OmegaBatchApp:
         self.hist_tree.heading("total_ok", text=tr("hcol_total_ok"), anchor=tk.CENTER)
         self.hist_tree.heading("total_ng", text=tr("hcol_total_ng"), anchor=tk.CENTER)
         self.hist_tree.heading("unused", text=tr("hcol_unused"), anchor=tk.CENTER)
+        self.hist_tree.heading("laporan", text=tr("hcol_report"), anchor=tk.CENTER)
         
-        self.hist_tree.column("waktu_mulai", width=140, minwidth=120, stretch=False, anchor=tk.CENTER)
-        self.hist_tree.column("waktu_selesai", width=140, minwidth=120, stretch=False, anchor=tk.CENTER)
-        self.hist_tree.column("durasi", width=95, minwidth=80, stretch=False, anchor=tk.CENTER)
-        self.hist_tree.column("file_src", width=250, minwidth=180, stretch=True)
-        self.hist_tree.column("load", width=90, minwidth=75, stretch=False, anchor=tk.CENTER)
-        self.hist_tree.column("total_print", width=90, minwidth=75, stretch=False, anchor=tk.CENTER)
-        self.hist_tree.column("total_ok", width=90, minwidth=75, stretch=False, anchor=tk.CENTER)
-        self.hist_tree.column("total_ng", width=90, minwidth=75, stretch=False, anchor=tk.CENTER)
-        self.hist_tree.column("unused", width=90, minwidth=75, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("waktu_mulai", width=135, minwidth=120, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("waktu_selesai", width=135, minwidth=120, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("durasi", width=85, minwidth=70, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("file_src", width=220, minwidth=150, stretch=False)
+        self.hist_tree.column("load", width=75, minwidth=60, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("total_print", width=75, minwidth=60, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("total_ok", width=75, minwidth=60, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("total_ng", width=75, minwidth=60, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("unused", width=75, minwidth=60, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("laporan", width=145, minwidth=130, stretch=False, anchor=tk.CENTER)
 
         self.hist_tree.tag_configure("evenrow", background="#ffffff")
         self.hist_tree.tag_configure("oddrow", background="#f8fafc")
+
+        self.hist_tree.bind("<Button-1>", self.on_hist_tree_click)
+        self.hist_tree.bind("<Motion>", self.on_hist_tree_motion)
 
         sb_hist = ttk.Scrollbar(hist_card, orient="vertical", command=self.hist_tree.yview)
         self.hist_tree.configure(yscrollcommand=sb_hist.set)
@@ -3462,25 +3514,107 @@ class OmegaBatchApp:
                 self.hist_tree.insert("", tk.END, values=(
                     row["Waktu_Mulai"], row["Waktu_Selesai"], row.get("Durasi", "-"), 
                     row["Source"], total_data_val, total_print_val, 
-                    total_ok_val, total_ng_val, unused_val, row["Report_File"]
+                    total_ok_val, total_ng_val, unused_val, "[ CSV ]   [ XLSX ]", row["Report_File"]
                 ), tags=(row_tag,))
 
-    def open_selected_history(self):
-        selected = self.hist_tree.selection()
-        if not selected:
-            return messagebox.showwarning("Peringatan", "Pilih salah satu riwayat di tabel terlebih dahulu.")
+    def on_hist_tree_click(self, event):
+        """Menangani klik mouse pada tombol aksi [ CSV ] atau [ XLSX ] di kolom LAPORAN tabel riwayat"""
+        region = self.hist_tree.identify_region(event.x, event.y)
+        if region != "cell":
+            return
+        col = self.hist_tree.identify_column(event.x)
+        item = self.hist_tree.identify_row(event.y)
+        if not item:
+            return
         
-        # Kolom terakhir adalah "Report_File" yang berisi Relative Path
-        report_relative_path = str(self.hist_tree.item(selected[0])['values'][-1])
+        disp_cols = self.hist_tree['displaycolumns']
+        try:
+            col_idx = int(col.replace('#', '')) - 1
+            col_id = disp_cols[col_idx] if 0 <= col_idx < len(disp_cols) else ""
+        except Exception:
+            col_id = ""
+
+        if col_id == "laporan":
+            bbox = self.hist_tree.bbox(item, col)
+            if bbox:
+                cell_x, cell_y, cell_w, cell_h = bbox
+                click_rel_x = event.x - cell_x
+                if click_rel_x < cell_w / 2:
+                    self.export_single_history_csv(item)
+                else:
+                    self.open_single_history_excel(item)
+
+    def on_hist_tree_motion(self, event):
+        """Memberikan indikasi kursor hand2 saat mouse melayang di atas tombol aksi kolom LAPORAN"""
+        region = self.hist_tree.identify_region(event.x, event.y)
+        if region == "cell":
+            col = self.hist_tree.identify_column(event.x)
+            disp_cols = self.hist_tree['displaycolumns']
+            try:
+                col_idx = int(col.replace('#', '')) - 1
+                col_id = disp_cols[col_idx] if 0 <= col_idx < len(disp_cols) else ""
+            except Exception:
+                col_id = ""
+            if col_id == "laporan":
+                self.hist_tree.config(cursor="hand2")
+                return
+        self.hist_tree.config(cursor="")
+
+    def open_single_history_excel(self, item_id):
+        """Membuka berkas Excel laporan untuk baris riwayat terpilih"""
+        if not item_id:
+            return
+        vals = self.hist_tree.item(item_id).get('values', [])
+        if not vals:
+            return
+        report_relative_path = str(vals[-1])
         full_path = os.path.abspath(os.path.join(self.history_dir, report_relative_path))
         if not full_path.startswith(os.path.abspath(self.history_dir)):
-            return messagebox.showerror("Error", "Akses path tidak valid!")
+            return messagebox.showerror("Error", "Akses path tidak valid!", parent=self.root)
         
         if os.path.exists(full_path):
             self.log_msg(f"Membuka file excel report: {report_relative_path}")
             os.startfile(full_path)
         else:
-            messagebox.showerror("Error", f"File tidak ditemukan:\n{full_path}")
+            messagebox.showerror("Error", f"File tidak ditemukan:\n{full_path}", parent=self.root)
+
+    def export_single_history_csv(self, item_id):
+        """Mengekspor laporan CSV untuk baris riwayat produksi terpilih"""
+        if not item_id:
+            return
+        vals = self.hist_tree.item(item_id).get('values', [])
+        if not vals:
+            return
+        report_relative_path = str(vals[-1])
+        base_name = os.path.splitext(os.path.basename(report_relative_path))[0]
+        default_fn = f"Laporan_{base_name}.csv"
+
+        file_path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title=tr("btn_download_report"),
+            initialfile=default_fn,
+            defaultextension=".csv",
+            filetypes=[("Berkas CSV (*.csv)", "*.csv"), ("Semua Berkas (*.*)", "*.*")]
+        )
+        if not file_path:
+            return
+
+        ok = self.data_manager.export_history_batch_csv(report_relative_path, file_path)
+        if ok:
+            self.log_msg(f"[EKSPOR] Laporan batch CSV berhasil disimpan: {file_path}")
+            if messagebox.askyesno("Ekspor Berhasil", f"Laporan CSV berhasil disimpan ke:\n{file_path}\n\nApakah Anda ingin membuka folder lokasi berkas?", parent=self.root):
+                try:
+                    os.startfile(os.path.dirname(os.path.abspath(file_path)))
+                except Exception:
+                    pass
+        else:
+            messagebox.showerror("Gagal Ekspor", "Terjadi kesalahan saat mengekspor laporan CSV batch.", parent=self.root)
+
+    def open_selected_history(self):
+        selected = self.hist_tree.selection()
+        if not selected:
+            return messagebox.showwarning("Peringatan", "Pilih salah satu riwayat di tabel terlebih dahulu.")
+        self.open_single_history_excel(selected[0])
 
     # ==========================================
     # 3. DATA MANAGEMENT (Load & Table)
@@ -6909,6 +7043,7 @@ class OmegaBatchApp:
                 self.hist_tree.heading("total_ok", text=tr("hcol_total_ok"), anchor=tk.CENTER)
                 self.hist_tree.heading("total_ng", text=tr("hcol_total_ng"), anchor=tk.CENTER)
                 self.hist_tree.heading("unused", text=tr("hcol_unused"), anchor=tk.CENTER)
+                self.hist_tree.heading("laporan", text=tr("hcol_report"), anchor=tk.CENTER)
 
             # Tab 3: Connectivity
             if hasattr(self, 'lf_conn_printer'): self.lf_conn_printer.config(text=tr("conn_printer_group"))

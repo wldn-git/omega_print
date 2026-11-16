@@ -65,10 +65,11 @@ class TestVer5UXRefinement(unittest.TestCase):
                     check_text_has_no_icons(val)
 
     def test_manual_po_batch_selection_no_auto_import(self):
-        """Verifikasi bahwa pemilihan PO dan Batch TIDAK melakukan auto-import sebelum inisialisasi"""
+        """Verifikasi bahwa pemilihan PO dan Batch saling berhubungan (auto-select) tanpa auto-import data produksi"""
         mock_dm = MagicMock()
-        mock_dm.get_available_pos.return_value = ["1100001141"]
-        mock_dm.get_available_batches.return_value = ["21272301"]
+        mock_dm.get_available_pos.return_value = ["1100001141", "1100001142"]
+        mock_dm.get_available_batches.side_effect = lambda po=None, status=None: ["21272301"] if po == "1100001141" else (["21272302"] if po == "1100001142" else ["21272301", "21272302"])
+        mock_dm.get_pos_for_batch.side_effect = lambda batch, status=None: ["1100001141"] if batch == "21272301" else ["1100001142"]
         mock_dm.get_batch_summary.return_value = {
             "sku": "NK6172", "material": "MAT-01", "po": "1100001141",
             "batch": "21272301", "total": 10, "ready": 10, "ok": 0, "ng": 0, "unused": 0
@@ -76,25 +77,23 @@ class TestVer5UXRefinement(unittest.TestCase):
         old_dm = self.app.data_manager
         self.app.data_manager = mock_dm
         try:
-            # 1. Populate selectors: tidak boleh auto select jika belum dipilih
+            # 1. Populate selectors
             self.app.populate_po_batch_selectors()
-            self.assertEqual(self.app.cb_active_po.get(), "")
-            self.assertEqual(str(self.app.btn_init_batch.cget("state")), "disabled")
+            self.assertEqual(list(self.app.cb_active_po['values']), ["1100001141", "1100001142"])
+            self.assertEqual(list(self.app.cb_active_batch['values']), ["21272301", "21272302"])
             self.assertIsNone(self.app.df)
 
-            # 2. Operator memilih PO
+            # 2. Operator memilih PO -> karena ada 1 batch untuk PO tersebut, batch otomatis terpilih
             self.app.cb_active_po.set("1100001141")
             self.app.on_po_selected()
-            self.assertEqual(list(self.app.cb_active_batch['values']), ["21272301"])
-            self.assertEqual(str(self.app.btn_init_batch.cget("state")), "disabled")
+            self.assertEqual(self.app.cb_active_batch.get(), "21272301")
+            self.assertEqual(str(self.app.btn_init_batch.cget("state")), "normal")
             self.assertIsNone(self.app.df)
 
-            # 3. Operator memilih Batch
-            self.app.cb_active_batch.set("21272301")
+            # 3. Operator memilih Batch langsung -> PO yang berelasi otomatis terpilih
+            self.app.cb_active_batch.set("21272302")
             self.app.on_batch_selected()
-            # Tombol Inisialisasi Batch harus aktif karena ada 10 data READY
-            self.assertEqual(str(self.app.btn_init_batch.cget("state")), "normal")
-            # Namun data belum diimpor ke memory produksi
+            self.assertEqual(self.app.cb_active_po.get(), "1100001142")
             self.assertIsNone(self.app.df)
             self.assertEqual(len(self.app.active_batch_items), 0)
         finally:
@@ -111,6 +110,8 @@ class TestVer5UXRefinement(unittest.TestCase):
         ])
         mock_dm = MagicMock()
         mock_dm.get_master_queue.return_value = test_df
+        mock_dm.get_pos_for_batch.return_value = ["PO-100"]
+        mock_dm.get_available_batches.return_value = ["B-200"]
         mock_dm.get_batch_summary.return_value = {
             "sku": "SKU1", "material": "MAT1", "po": "PO-100",
             "batch": "B-200", "total": 2, "ready": 2, "ok": 0, "ng": 0, "unused": 0
@@ -227,19 +228,17 @@ class TestVer5UXRefinement(unittest.TestCase):
         self.app.is_printing = False
 
     def test_history_table_columns_total_ok_and_unused(self):
-        """Verifikasi bahwa tabel riwayat produksi memiliki kolom Total OK dan Unused di posisi paling kanan"""
+        """Verifikasi tabel riwayat produksi memiliki kolom Total OK, Unused, dan LAPORAN berdampingan rapi"""
         cols = list(self.app.hist_tree['columns'])
         disp_cols = list(self.app.hist_tree['displaycolumns'])
 
         self.assertIn("total_ok", cols)
         self.assertIn("unused", cols)
+        self.assertIn("laporan", cols)
         self.assertNotIn("ng_level", cols)
 
-        # Verifikasi urutan displaycolumns: metrik ditaruh di paling kanan
-        self.assertEqual(disp_cols[-3:], ["total_ok", "total_ng", "unused"])
-
-        # Verifikasi kolom file_src memiliki stretch=True agar tabel mengisi penuh layar
-        self.assertTrue(bool(self.app.hist_tree.column("file_src", "stretch")))
+        # Verifikasi urutan displaycolumns: metrik dan laporan berada berdampingan
+        self.assertEqual(disp_cols[-4:], ["total_ok", "total_ng", "unused", "laporan"])
 
         # Verifikasi pemuatan baris riwayat ke tabel
         mock_df = pd.DataFrame([{
@@ -263,15 +262,57 @@ class TestVer5UXRefinement(unittest.TestCase):
             children = self.app.hist_tree.get_children()
             self.assertEqual(len(children), 1)
             row_vals = self.app.hist_tree.item(children[0])['values']
-            # values: waktu_mulai, waktu_selesai, durasi, file_src, load, total_print, total_ok, total_ng, unused, file_rep
+            # values: waktu_mulai, waktu_selesai, durasi, file_src, load, total_print, total_ok, total_ng, unused, laporan, file_rep
             self.assertEqual(row_vals[4], 20) # Total Data
             self.assertEqual(row_vals[5], 18) # Total Print
             self.assertEqual(row_vals[6], 16) # Total OK
             self.assertEqual(row_vals[7], 2)  # Total NG
             self.assertEqual(row_vals[8], 2)  # Unused
-            self.assertEqual(row_vals[9], "2026/11/report.xlsx")
+            self.assertIn("CSV", str(row_vals[9])) # Kolom Laporan
+            self.assertIn("XLSX", str(row_vals[9]))
+            self.assertEqual(row_vals[10], "2026/11/report.xlsx")
         finally:
             self.app.data_manager = old_dm
+
+    def test_laporan_column_actions_csv_and_xlsx(self):
+        """Verifikasi aksi klik tombol CSV dan XLSX pada kolom LAPORAN baris riwayat"""
+        item_id = self.app.hist_tree.insert("", tk.END, values=(
+            "2026-11-16 12:00:00", "2026-11-16 12:05:00", "00:05:00",
+            "PO_1_Batch_1.xlsx", 20, 18, 16, 2, 2, "[ CSV ]   [ XLSX ]", "2026/11/report.xlsx"
+        ))
+
+        # 1. Uji klik aksi CSV
+        with patch.object(self.app, "export_single_history_csv") as mock_csv:
+            with patch.object(self.app.hist_tree, "identify_region", return_value="cell"), \
+                 patch.object(self.app.hist_tree, "identify_column", return_value="#10"), \
+                 patch.object(self.app.hist_tree, "identify_row", return_value=item_id), \
+                 patch.object(self.app.hist_tree, "bbox", return_value=(800, 10, 140, 20)):
+                mock_event = MagicMock()
+                mock_event.x = 830 # Sisi kiri (< 800 + 70) -> Tombol CSV
+                mock_event.y = 15
+                self.app.on_hist_tree_click(mock_event)
+                mock_csv.assert_called_once_with(item_id)
+
+        # 2. Uji klik aksi XLSX
+        with patch.object(self.app, "open_single_history_excel") as mock_xlsx:
+            with patch.object(self.app.hist_tree, "identify_region", return_value="cell"), \
+                 patch.object(self.app.hist_tree, "identify_column", return_value="#10"), \
+                 patch.object(self.app.hist_tree, "identify_row", return_value=item_id), \
+                 patch.object(self.app.hist_tree, "bbox", return_value=(800, 10, 140, 20)):
+                mock_event = MagicMock()
+                mock_event.x = 900 # Sisi kanan (>= 800 + 70) -> Tombol XLSX
+                mock_event.y = 15
+                self.app.on_hist_tree_click(mock_event)
+                mock_xlsx.assert_called_once_with(item_id)
+
+        # 3. Uji hover kursor hand2
+        with patch.object(self.app.hist_tree, "identify_region", return_value="cell"), \
+             patch.object(self.app.hist_tree, "identify_column", return_value="#10"):
+            mock_event = MagicMock()
+            mock_event.x = 850
+            mock_event.y = 15
+            self.app.on_hist_tree_motion(mock_event)
+            self.assertEqual(str(self.app.hist_tree.cget("cursor")), "hand2")
 
     def test_export_summary_csv_alignment(self):
         """Verifikasi bahwa file CSV mentah hasil ekspor menyelaraskan kolom Total OK dan Total Unused"""
