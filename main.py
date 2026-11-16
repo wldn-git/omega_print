@@ -37,6 +37,222 @@ def resource_path(relative_path):
         base_path = os.path.abspath(".")
     return os.path.join(base_path, relative_path)
 
+# ==============================================================================
+# SISTEM NOTIFIKASI MODAL TERPADU & MINIMALIS (ver5.0)
+# ==============================================================================
+def show_minimal_modal_dialog(title, message, dialog_type="info", parent=None):
+    """
+    Menampilkan dialog notifikasi modal yang seragam, flat industrial, dan minimalis (ver5.0).
+    Mendukung info, warning, error, askyesno, askokcancel, askquestion.
+    Tanpa icon teks / emoji (zero text-based icons).
+    """
+    target_parent = parent
+    if target_parent is None:
+        target_parent = getattr(tk, '_default_root', None)
+    if target_parent is not None and hasattr(target_parent, 'root'):
+        target_parent = target_parent.root
+
+    if target_parent is None or not isinstance(target_parent, (tk.Tk, tk.Toplevel)):
+        if dialog_type in ("askyesno", "askokcancel"):
+            return True
+        if dialog_type == "askquestion":
+            return "yes"
+        return "ok"
+
+    try:
+        if not target_parent.winfo_exists():
+            if dialog_type in ("askyesno", "askokcancel"):
+                return True
+            if dialog_type == "askquestion":
+                return "yes"
+            return "ok"
+    except Exception:
+        if dialog_type in ("askyesno", "askokcancel"):
+            return True
+        if dialog_type == "askquestion":
+            return "yes"
+        return "ok"
+
+    dlg = tk.Toplevel(target_parent)
+    dlg.title(str(title or "NOTIFIKASI"))
+    dlg.resizable(False, False)
+    dlg.configure(bg="#ffffff")
+    dlg.transient(target_parent)
+
+    res = [False if dialog_type in ("askyesno", "askokcancel") else ("no" if dialog_type == "askquestion" else "ok")]
+
+    accent_bar_color = {
+        "info": "#3b82f6",
+        "warning": "#f59e0b",
+        "error": "#ef4444",
+        "askyesno": "#6366f1",
+        "askokcancel": "#6366f1",
+        "askquestion": "#6366f1"
+    }.get(dialog_type, "#3b82f6")
+
+    # Garis aksen 3px di bagian teratas
+    bar_accent = tk.Frame(dlg, bg=accent_bar_color, height=3)
+    bar_accent.pack(fill=tk.X, side=tk.TOP)
+
+    # Header Bar Gelap Minimalis (#1e293b) seragam dengan tema utama app
+    f_hdr = tk.Frame(dlg, bg="#1e293b", padx=16, pady=10)
+    f_hdr.pack(fill=tk.X, side=tk.TOP)
+
+    hdr_title = str(title or "NOTIFIKASI").upper()
+    lbl_title = tk.Label(
+        f_hdr, text=hdr_title,
+        font=("Segoe UI", 10, "bold"), fg="#f8fafc", bg="#1e293b"
+    )
+    lbl_title.pack(anchor="w")
+
+    # Body Frame
+    f_body = tk.Frame(dlg, bg="#ffffff", padx=20, pady=16)
+    f_body.pack(fill=tk.BOTH, expand=True)
+
+    lbl_msg = tk.Label(
+        f_body, text=str(message or ""),
+        font=("Segoe UI", 9), fg="#334155", bg="#ffffff",
+        justify="left", wraplength=420
+    )
+    lbl_msg.pack(anchor="w", fill=tk.BOTH, expand=True)
+
+    # Bottom Button Bar
+    f_btn = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=10, highlightthickness=1, highlightbackground="#e2e8f0")
+    f_btn.pack(fill=tk.X, side=tk.BOTTOM)
+
+    is_en = (i18n.get_lang() == "en")
+
+    def _close(val):
+        res[0] = val
+        try:
+            dlg.destroy()
+        except Exception:
+            pass
+
+    if dialog_type in ("askyesno", "askquestion"):
+        lbl_yes = "Yes" if is_en else "Ya"
+        lbl_no = "No" if is_en else "Tidak"
+
+        # Deteksi aksi berbahaya/destruktif (STOP, Hapus, Delete, Keluar)
+        is_danger = any(k in str(message).upper() or k in str(title).upper() for k in ("STOP", "HAPUS", "DELETE", "KELUAR"))
+
+        val_yes = "yes" if dialog_type == "askquestion" else True
+        val_no = "no" if dialog_type == "askquestion" else False
+
+        btn_cancel = tk.Button(
+            f_btn, text=lbl_no, font=("Segoe UI", 9),
+            fg="#475569", bg="#ffffff", activebackground="#f1f5f9", activeforeground="#0f172a",
+            relief="flat", highlightthickness=1, highlightbackground="#cbd5e1",
+            padx=14, pady=4, cursor="hand2",
+            command=lambda: _close(val_no)
+        )
+        btn_cancel.pack(side=tk.RIGHT, padx=(6, 0))
+
+        pri_bg = "#dc2626" if is_danger else "#2563eb"
+        pri_active = "#b91c1c" if is_danger else "#1d4ed8"
+
+        btn_ok = tk.Button(
+            f_btn, text=lbl_yes, font=("Segoe UI", 9, "bold"),
+            fg="#ffffff", bg=pri_bg, activebackground=pri_active, activeforeground="#ffffff",
+            relief="flat", padx=16, pady=4, cursor="hand2",
+            command=lambda: _close(val_yes)
+        )
+        btn_ok.pack(side=tk.RIGHT)
+        btn_ok.focus_set()
+        dlg.bind("<Return>", lambda e: _close(val_yes))
+        dlg.bind("<Escape>", lambda e: _close(val_no))
+
+    elif dialog_type == "askokcancel":
+        lbl_ok = "OK"
+        lbl_cancel = "Cancel" if is_en else "Batal"
+
+        btn_cancel = tk.Button(
+            f_btn, text=lbl_cancel, font=("Segoe UI", 9),
+            fg="#475569", bg="#ffffff", activebackground="#f1f5f9",
+            relief="flat", highlightthickness=1, highlightbackground="#cbd5e1",
+            padx=14, pady=4, cursor="hand2",
+            command=lambda: _close(False)
+        )
+        btn_cancel.pack(side=tk.RIGHT, padx=(6, 0))
+
+        btn_ok = tk.Button(
+            f_btn, text=lbl_ok, font=("Segoe UI", 9, "bold"),
+            fg="#ffffff", bg="#2563eb", activebackground="#1d4ed8", activeforeground="#ffffff",
+            relief="flat", padx=16, pady=4, cursor="hand2",
+            command=lambda: _close(True)
+        )
+        btn_ok.pack(side=tk.RIGHT)
+        btn_ok.focus_set()
+        dlg.bind("<Return>", lambda e: _close(True))
+        dlg.bind("<Escape>", lambda e: _close(False))
+
+    else:
+        # info, warning, error -> Single OK button
+        pri_bg = "#ef4444" if dialog_type == "error" else ("#f59e0b" if dialog_type == "warning" else "#2563eb")
+        btn_ok = tk.Button(
+            f_btn, text="OK", font=("Segoe UI", 9, "bold"),
+            fg="#ffffff", bg=pri_bg, activebackground="#1e293b", activeforeground="#ffffff",
+            relief="flat", padx=20, pady=4, cursor="hand2",
+            command=lambda: _close("ok")
+        )
+        btn_ok.pack(side=tk.RIGHT)
+        btn_ok.focus_set()
+        dlg.bind("<Return>", lambda e: _close("ok"))
+        dlg.bind("<Escape>", lambda e: _close("ok"))
+
+    try:
+        dlg.update_idletasks()
+        w = max(380, min(560, dlg.winfo_reqwidth()))
+        h = dlg.winfo_reqheight()
+        if target_parent and target_parent.winfo_exists() and target_parent.winfo_ismapped():
+            px = target_parent.winfo_rootx()
+            py = target_parent.winfo_rooty()
+            pw = target_parent.winfo_width()
+            ph = target_parent.winfo_height()
+            x = px + max(0, (pw - w) // 2)
+            y = py + max(0, (ph - h) // 2)
+        else:
+            sw = dlg.winfo_screenwidth()
+            sh = dlg.winfo_screenheight()
+            x = max(0, (sw - w) // 2)
+            y = max(0, (sh - h) // 2)
+        dlg.geometry(f"{w}x{h}+{x}+{y}")
+    except Exception:
+        pass
+
+    try:
+        dlg.grab_set()
+    except Exception:
+        pass
+
+    dlg.wait_window()
+    return res[0]
+
+def _unified_showinfo(title=None, message=None, **options):
+    return show_minimal_modal_dialog(title, message, dialog_type="info", parent=options.get("parent"))
+
+def _unified_showwarning(title=None, message=None, **options):
+    return show_minimal_modal_dialog(title, message, dialog_type="warning", parent=options.get("parent"))
+
+def _unified_showerror(title=None, message=None, **options):
+    return show_minimal_modal_dialog(title, message, dialog_type="error", parent=options.get("parent"))
+
+def _unified_askyesno(title=None, message=None, **options):
+    return show_minimal_modal_dialog(title, message, dialog_type="askyesno", parent=options.get("parent"))
+
+def _unified_askokcancel(title=None, message=None, **options):
+    return show_minimal_modal_dialog(title, message, dialog_type="askokcancel", parent=options.get("parent"))
+
+def _unified_askquestion(title=None, message=None, **options):
+    return show_minimal_modal_dialog(title, message, dialog_type="askquestion", parent=options.get("parent"))
+
+messagebox.showinfo = _unified_showinfo
+messagebox.showwarning = _unified_showwarning
+messagebox.showerror = _unified_showerror
+messagebox.askyesno = _unified_askyesno
+messagebox.askokcancel = _unified_askokcancel
+messagebox.askquestion = _unified_askquestion
+
 class NotebookCompat:
     """Wrapper kompatibilitas agar pemanggilan self.notebook tetap berfungsi mulus dengan sidebar kustom"""
     def __init__(self, app):
@@ -1395,8 +1611,8 @@ class OmegaBatchApp:
         self.btn_refresh_upload = ttk.Button(f_filter, text=tr("btn_refresh"), style="Toolbar.TButton", command=self.refresh_upload_table)
         self.btn_refresh_upload.pack(side=tk.LEFT, padx=(0, 10))
 
-        # Counter Chip
-        self.lbl_upload_stat_chip = tk.Label(f_filter, text="Total: 0 | READY: 0 | OK: 0 | NG: 0 | UNUSED: 0",
+        # Counter Chip (Total Data saja sesuai UX ver5.0)
+        self.lbl_upload_stat_chip = tk.Label(f_filter, text="Total Data: 0",
                                              font=("Segoe UI", 8, "bold"), fg="#0f766e", bg="#f0fdfa",
                                              highlightthickness=1, highlightbackground="#99f6e4", padx=8, pady=3)
         self.lbl_upload_stat_chip.pack(side=tk.RIGHT)
@@ -1517,11 +1733,9 @@ class OmegaBatchApp:
                     st
                 ), tags=tag)
 
-        # Update status badge/chip
+        # Update status badge/chip (Total Data saja sesuai UX ver5.0)
         if hasattr(self, 'lbl_upload_stat_chip'):
-            self.lbl_upload_stat_chip.config(
-                text=f"Total: {total_cnt} | READY: {ready_cnt} | OK: {ok_cnt} | NG: {ng_cnt} | UNUSED: {unused_cnt}"
-            )
+            self.lbl_upload_stat_chip.config(text=f"Total Data: {total_cnt}")
         if hasattr(self, 'lbl_retention_badge'):
             rd = self.data_manager.get_history_retention_days()
             txt = f"Duplicate Retention: {rd} Days" if i18n.get_lang() == "en" else f"Retensi Duplikat: {rd} Hari"
@@ -2949,15 +3163,7 @@ class OmegaBatchApp:
         self.btn_hist_show = ttk.Button(self.lf_hist_filter, text=tr("btn_show"), command=self.load_history_table)
         self.btn_hist_show.pack(side=tk.LEFT, padx=15)
 
-        # --- TOMBOL AKSI HISTORI (Dipack BOTTOM terlebih dahulu) ---
-        btn_frame = ttk.Frame(self.tab_history, style="Surface.TFrame")
-        btn_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 2))
-        self.btn_export_history_csv = ttk.Button(btn_frame, text=tr("btn_export_raw_csv"), command=self.export_history_raw_csv)
-        self.btn_export_history_csv.pack(side=tk.LEFT, padx=(0, 6))
-        self.btn_open_excel_hist = ttk.Button(btn_frame, text=tr("btn_open_excel"), command=self.open_selected_history)
-        self.btn_open_excel_hist.pack(side=tk.RIGHT)
-
-        # --- CARD TABEL DATA HISTORI ---
+        # --- CARD TABEL DATA HISTORI (Mengisi seluruh ruang vertikal sesuai UX ver5.0) ---
         hist_card = tk.Frame(
             self.tab_history, bg="#ffffff", relief="flat", bd=0,
             highlightthickness=1, highlightbackground="#cbd5e1", highlightcolor="#cbd5e1"
@@ -2999,8 +3205,22 @@ class OmegaBatchApp:
         self.hist_tree.bind("<Button-1>", self.on_hist_tree_click)
         self.hist_tree.bind("<Motion>", self.on_hist_tree_motion)
 
-        sb_hist = ttk.Scrollbar(hist_card, orient="vertical", command=self.hist_tree.yview)
-        self.hist_tree.configure(yscrollcommand=sb_hist.set)
+        sb_hist = ttk.Scrollbar(hist_card, orient="vertical")
+        def _on_hist_tree_yview(*args):
+            sb_hist.set(*args)
+            if hasattr(self, '_update_hist_tree_overlays'):
+                self._update_hist_tree_overlays()
+
+        def _on_sb_hist_scroll(*args):
+            self.hist_tree.yview(*args)
+            if hasattr(self, '_update_hist_tree_overlays'):
+                self._update_hist_tree_overlays()
+
+        sb_hist.configure(command=_on_sb_hist_scroll)
+        self.hist_tree.configure(yscrollcommand=_on_hist_tree_yview)
+        self.hist_tree.bind("<Configure>", lambda e: self.root.after_idle(self._update_hist_tree_overlays) if hasattr(self, '_update_hist_tree_overlays') else None)
+        self.hist_tree.bind("<MouseWheel>", lambda e: self.root.after_idle(self._update_hist_tree_overlays) if hasattr(self, '_update_hist_tree_overlays') else None)
+
         sb_hist.pack(side=tk.RIGHT, fill=tk.Y)
         self.hist_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         
@@ -3601,6 +3821,53 @@ class OmegaBatchApp:
                     row["Source"], total_data_val, total_print_val, 
                     total_ok_val, total_ng_val, unused_val, "[ CSV ]   [ XLSX ]", row["Report_File"]
                 ), tags=(row_tag,))
+
+        if hasattr(self, 'root') and self.root:
+            self.root.after_idle(self._update_hist_tree_overlays)
+
+    def _update_hist_tree_overlays(self, event=None):
+        """Menampilkan angka Total OK berwarna hijau (#16a34a) dan Total NG berwarna merah (#dc2626) sesuai UX ver5.0"""
+        if not hasattr(self, '_hist_overlays'):
+            self._hist_overlays = []
+        for w in self._hist_overlays:
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        self._hist_overlays.clear()
+
+        if not hasattr(self, 'hist_tree') or not self.hist_tree.winfo_exists():
+            return
+
+        for item in self.hist_tree.get_children():
+            tags = self.hist_tree.item(item, "tags") or ()
+            bg_col = "#f8fafc" if "oddrow" in tags else "#ffffff"
+
+            # Overlay Total OK (Warna Hijau #16a34a)
+            bx_ok = self.hist_tree.bbox(item, "total_ok")
+            if bx_ok and bx_ok[2] > 0 and bx_ok[3] > 0:
+                val_ok = self.hist_tree.set(item, "total_ok")
+                lbl_ok = tk.Label(
+                    self.hist_tree, text=str(val_ok),
+                    font=("Segoe UI", 9, "bold"), fg="#16a34a", bg=bg_col,
+                    anchor=tk.CENTER
+                )
+                lbl_ok.place(x=bx_ok[0], y=bx_ok[1], width=bx_ok[2], height=bx_ok[3])
+                lbl_ok.bind("<Button-1>", lambda e, it=item: (self.hist_tree.selection_set(it), self.hist_tree.focus(it)))
+                self._hist_overlays.append(lbl_ok)
+
+            # Overlay Total NG (Warna Merah #dc2626)
+            bx_ng = self.hist_tree.bbox(item, "total_ng")
+            if bx_ng and bx_ng[2] > 0 and bx_ng[3] > 0:
+                val_ng = self.hist_tree.set(item, "total_ng")
+                lbl_ng = tk.Label(
+                    self.hist_tree, text=str(val_ng),
+                    font=("Segoe UI", 9, "bold"), fg="#dc2626", bg=bg_col,
+                    anchor=tk.CENTER
+                )
+                lbl_ng.place(x=bx_ng[0], y=bx_ng[1], width=bx_ng[2], height=bx_ng[3])
+                lbl_ng.bind("<Button-1>", lambda e, it=item: (self.hist_tree.selection_set(it), self.hist_tree.focus(it)))
+                self._hist_overlays.append(lbl_ng)
 
     def on_hist_tree_click(self, event):
         """Menangani klik mouse pada tombol aksi [ CSV ] atau [ XLSX ] di kolom LAPORAN tabel riwayat"""
@@ -4248,6 +4515,12 @@ class OmegaBatchApp:
 
             # Catatan ver5.0: Kupon UNUSED TIDAK dihapus dari database index kupon (remove_unprinted_coupons).
             # Kupon UNUSED diperlakukan sama seperti OK dan NG (hangus, kena proteksi duplikasi, dan tercatat di laporan).
+
+            for it in list(self.waiting_queue):
+                try:
+                    self.tree.item(it, tags=('unused',))
+                except Exception:
+                    pass
 
             self.waiting_queue.clear()
             self.update_queue_ui()
@@ -7040,8 +7313,7 @@ class OmegaBatchApp:
         self.btn_clean_logs = ttk.Button(row_maint, text=tr("btn_clean_logs"), command=self.run_manual_log_cleanup)
         self.btn_clean_logs.pack(side=tk.LEFT, padx=(0, 6))
 
-        self.btn_export_all_coupons = ttk.Button(row_maint, text=tr("btn_export_master_coupons"), command=self.export_raw_coupons_csv_gui)
-        self.btn_export_all_coupons.pack(side=tk.LEFT, padx=6)
+
 
         # Inisialisasi data tabel
         self.load_users_table()
@@ -7320,7 +7592,8 @@ class OmegaBatchApp:
             if hasattr(self, 'btn_save_retention'): self.btn_save_retention.config(text=tr("btn_save_retention"))
             if hasattr(self, 'lbl_maint_actions'): self.lbl_maint_actions.config(text=tr("lbl_maint_actions"))
             if hasattr(self, 'btn_clean_logs'): self.btn_clean_logs.config(text=tr("btn_clean_logs"))
-            if hasattr(self, 'btn_export_all_coupons'): self.btn_export_all_coupons.config(text=tr("btn_export_master_coupons"))
+            if hasattr(self, 'btn_export_all_coupons') and self.btn_export_all_coupons.winfo_exists():
+                self.btn_export_all_coupons.config(text=tr("btn_export_master_coupons"))
         except Exception as e:
             print(f"Error applying language: {e}")
 

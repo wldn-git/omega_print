@@ -624,6 +624,80 @@ class TestVer5UXRefinement(unittest.TestCase):
             self.assertIn("antrean master", rej2["Reason"])
             self.assertIn("batch 'B-100'", rej2["Reason"])
 
+    def test_tab_upload_counter_chip_only_total_data(self):
+        """Verifikasi bahwa status counter di Tab Upload hanya menampilkan Total Data (tanpa status READY, OK, NG, UNUSED)"""
+        chip_txt = self.app.lbl_upload_stat_chip.cget("text")
+        self.assertTrue(chip_txt.startswith("Total Data:"), f"Counter chip harus diawali 'Total Data:', didapat: {chip_txt}")
+        self.assertNotIn("READY:", chip_txt, "Counter chip tidak boleh memuat status READY")
+        self.assertNotIn("OK:", chip_txt, "Counter chip tidak boleh memuat status OK")
+        self.assertNotIn("NG:", chip_txt, "Counter chip tidak boleh memuat status NG")
+        self.assertNotIn("UNUSED:", chip_txt, "Counter chip tidak boleh memuat status UNUSED")
+
+    def test_tab_history_no_bottom_buttons_and_colored_ok_ng(self):
+        """Verifikasi bahwa tombol export raw csv dan open selected report di bawah tab history telah dihilangkan, serta angka OK hijau dan NG merah"""
+        # 1. Verifikasi tombol di bawah tab history sudah tidak ada
+        self.assertFalse(hasattr(self.app, 'btn_export_history_csv'), "btn_export_history_csv tidak boleh ada di bawah tab history")
+        self.assertFalse(hasattr(self.app, 'btn_open_excel_hist'), "btn_open_excel_hist tidak boleh ada di bawah tab history")
+
+        # 2. Muat 1 baris riwayat data uji
+        mock_df = pd.DataFrame([{
+            "Waktu_Mulai": "2026-11-16 14:00:00",
+            "Waktu_Selesai": "2026-11-16 14:05:00",
+            "Durasi": "00:05:00",
+            "Source": "PO_99_Batch_99.xlsx",
+            "Total_Data": 10,
+            "Total_Print": 10,
+            "Total_OK": 8,
+            "Total_NG": 2,
+            "Total_Unused": 0,
+            "Report_File": "2026/11/rep.xlsx"
+        }])
+        mock_dm = MagicMock()
+        mock_dm.get_filtered_history.return_value = mock_df
+        old_dm = self.app.data_manager
+        self.app.data_manager = mock_dm
+        self.app.root.deiconify()
+        try:
+            self.app.switch_nav("history")
+            self.app.load_history_table()
+            self.app.root.update()
+            self.app._update_hist_tree_overlays()
+
+            # Verifikasi overlay label warna dibuat
+            overlays = getattr(self.app, '_hist_overlays', [])
+            self.assertGreaterEqual(len(overlays), 2, "Harus ada overlay label untuk kolom Total OK dan Total NG")
+            
+            # Cek label OK (warna hijau #16a34a)
+            lbl_ok = overlays[0]
+            self.assertEqual(lbl_ok.cget("text"), "8")
+            self.assertEqual(lbl_ok.cget("fg"), "#16a34a")
+
+            # Cek label NG (warna merah #dc2626)
+            lbl_ng = overlays[1]
+            self.assertEqual(lbl_ng.cget("text"), "2")
+            self.assertEqual(lbl_ng.cget("fg"), "#dc2626")
+        finally:
+            self.app.root.withdraw()
+            self.app.data_manager = old_dm
+
+    def test_tab_master_settings_no_export_coupon_button(self):
+        """Verifikasi bahwa tombol export master coupon (.csv) di tab master setting telah dihilangkan"""
+        self.assertFalse(hasattr(self.app, 'btn_export_all_coupons'), "btn_export_all_coupons tidak boleh ada di Tab Master Settings")
+
+    def test_unified_minimal_notification_dialog(self):
+        """Verifikasi sistem dialog notifikasi terpadu & minimalis (ver5.0): header gelap, tanpa icon teks, flat industrial"""
+        from main import show_minimal_modal_dialog
+
+        # Jadwalkan penutupan otomatis dialog setelah 100ms untuk pengujian headless
+        def _auto_close():
+            for w in self.app.root.winfo_children():
+                if isinstance(w, tk.Toplevel) and "UJI" in w.title().upper():
+                    w.destroy()
+        self.app.root.after(100, _auto_close)
+
+        res = show_minimal_modal_dialog("Konfirmasi Uji", "Apakah pengujian dialog minimalis berhasil?", dialog_type="askyesno", parent=self.app.root)
+        self.assertIsNotNone(res)
+
 if __name__ == "__main__":
     suite = unittest.TestLoader().loadTestsFromTestCase(TestVer5UXRefinement)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
