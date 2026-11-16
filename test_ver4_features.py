@@ -113,7 +113,7 @@ class TestVer4Features(unittest.TestCase):
         mock_sock.sendall.assert_called_with(b"RESET|2")
 
     def test_07_stop_batch_print_clears_queue_and_resets_unprinted_items(self):
-        """Verifikasi STOP batch membersihkan antrean, mereset item belum tercetak ke Siap Cetak, dan purge printer"""
+        """Verifikasi STOP batch membersihkan antrean, menandai item belum tercetak sebagai UNUSED, dan purge printer (Option A ver5.0)"""
         # Setup tabel simulasi
         for item in self.app.tree.get_children():
             self.app.tree.delete(item)
@@ -132,17 +132,18 @@ class TestVer4Features(unittest.TestCase):
         self.app.is_printing = True
 
         with patch('main.messagebox.askyesno', return_value=True), \
-             patch.object(self.app.data_manager, 'remove_unprinted_coupons') as mock_remove_cp:
+             patch.object(self.app.data_manager, 'remove_unprinted_coupons') as mock_remove_cp, \
+             patch.object(self.app, 'generate_history_excel') as mock_gen_hist:
             self.app.stop_batch_print()
             self.root.update()
 
-            # Verifikasi item 2 dan 3 dikembalikan ke Siap Cetak
-            ready_str = tr("st_ready_print")
-            self.assertEqual(self.app.tree.set(it2, "status"), ready_str)
-            self.assertEqual(self.app.tree.set(it3, "status"), ready_str)
-            self.assertIn(self.app.tree.item(it2, 'tags'), ('', ()))
-            self.assertIn(self.app.tree.item(it3, 'tags'), ('', ()))
-            self.assertEqual(self.app.table_items_data[it2]['status'], ready_str)
+            # Verifikasi item 2 dan 3 ditandai sebagai UNUSED (Option A)
+            unused_str = tr("st_unused")
+            self.assertEqual(self.app.tree.set(it2, "status"), unused_str)
+            self.assertEqual(self.app.tree.set(it3, "status"), unused_str)
+            self.assertEqual(self.app.tree.item(it2, 'tags'), ('unused',))
+            self.assertEqual(self.app.tree.item(it3, 'tags'), ('unused',))
+            self.assertEqual(self.app.table_items_data[it2]['status'], unused_str)
 
             # Item 1 (OK) tidak boleh berubah
             self.assertEqual(self.app.tree.set(it1, "status"), "QC OK")
@@ -151,11 +152,8 @@ class TestVer4Features(unittest.TestCase):
             # Waiting queue kosong
             self.assertEqual(len(self.app.waiting_queue), 0)
 
-            # Kupon unprinted dihapus dari database index duplikat
-            mock_remove_cp.assert_called_once()
-            args, _ = mock_remove_cp.call_args
-            self.assertIn("QR2", args[0])
-            self.assertIn("QR3", args[0])
+            # Laporan history dipicu dengan total_unused=2
+            mock_gen_hist.assert_called_once_with(total_unused=2)
 
     def test_08_startup_auto_connect_triggers_silent_hardware_calls(self):
         """Verifikasi auto_connect_hardware_on_startup memanggil test_tcp dan connect_all_scanners secara silent"""

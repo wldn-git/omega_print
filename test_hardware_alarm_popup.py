@@ -173,7 +173,7 @@ class TestHardwareAlarmPopup(unittest.TestCase):
                     break
                 time.sleep(0.1)
             self.assertEqual(len(self.app.waiting_queue), 0)
-        self.assertIn(self.app.tree.item(item_id, 'tags'), [(), '', []])
+        self.assertIn(self.app.tree.item(item_id, 'tags'), [('unused',), (), '', []])
 
     def test_08_test_tcp_and_scanner_reconnect_flags(self):
         """Verifikasi test_tcp printer tidak melempar NameError scanner_id dan connect_scanner me-reset flag manual"""

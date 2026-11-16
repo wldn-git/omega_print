@@ -22,6 +22,7 @@ history/**/*.xlsx
 history/**/~$*
 history/checkpoints/
 data/users.json
+data/master_queue.csv
 
 # OS and IDE specific
 ~$*

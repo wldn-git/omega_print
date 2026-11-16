@@ -33,10 +33,11 @@ class UserManagementDialog(tk.Toplevel):
 
         # Variabel Hak Akses Halaman
         existing_perms = user_to_edit.get("permissions", {}) if self.is_edit_mode else {}
-        existing_pages = existing_perms.get("pages", ["main", "history", "logs"])
+        existing_pages = existing_perms.get("pages", ["upload", "main", "history", "logs"])
         existing_feats = existing_perms.get("features", ["export_csv"])
 
         self.page_vars = {
+            "upload": tk.BooleanVar(value="upload" in existing_pages or not self.is_edit_mode),
             "main": tk.BooleanVar(value="main" in existing_pages or not self.is_edit_mode),
             "history": tk.BooleanVar(value="history" in existing_pages or not self.is_edit_mode),
             "conn": tk.BooleanVar(value="conn" in existing_pages if self.is_edit_mode else False),
@@ -168,6 +169,7 @@ class UserManagementDialog(tk.Toplevel):
         grp_pages.pack(fill=tk.X, pady=(0, 8))
 
         pages_info = [
+            ("upload", tr("um_page_upload")),
             ("main", tr("um_page_main")),
             ("history", tr("um_page_history")),
             ("conn", tr("um_page_conn")),

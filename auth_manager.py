@@ -250,17 +250,17 @@ class AuthManager:
         """Mendapatkan hak akses default berdasarkan peran pengguna (Mode simulasi eksklusif untuk Developer)"""
         if role == "developer":
             return {
-                "pages": ["main", "history", "conn", "logs", "master"],
+                "pages": ["upload", "main", "history", "conn", "logs", "master"],
                 "features": ["export_csv", "fetch_api", "manage_users", "manage_retention", "simulation_mode", "developer_tools"]
             }
         elif role == "admin":
             return {
-                "pages": ["main", "history", "conn", "logs", "master"],
+                "pages": ["upload", "main", "history", "conn", "logs", "master"],
                 "features": ["export_csv", "fetch_api", "manage_users", "manage_retention"]
             }
         else:
             return {
-                "pages": ["main", "history", "logs"],
+                "pages": ["upload", "main", "history", "logs"],
                 "features": ["export_csv"]
             }
 

@@ -174,6 +174,12 @@ class OmegaBatchApp:
         self.active_nav = None
         self._hidden_navs = set() 
         
+        # --- Master Queue & Filter Variables (ver5.0) ---
+        self.selected_po = ""
+        self.selected_batch = ""
+        self.active_table_filter = "SEMUA"
+        self.raw_master_batch_data = [] 
+        
         # --- Hardware Connection Variables ---
         self.conn_mode = tk.StringVar(value="TCP")
         self.ip_addr = tk.StringVar(value="192.168.1.100") 
@@ -660,19 +666,21 @@ class OmegaBatchApp:
         self.content_container.rowconfigure(0, weight=1)
         self.content_container.columnconfigure(0, weight=1)
 
-        # 5 Tab Halaman
+        # 6 Tab Halaman (ver5.0)
+        self.tab_upload = tk.Frame(self.content_container, bg="#f1f5f9", padx=12, pady=10)
         self.tab_main = tk.Frame(self.content_container, bg="#f1f5f9")
         self.tab_history = tk.Frame(self.content_container, bg="#f1f5f9", padx=12, pady=10)
         self.tab_connectivity = tk.Frame(self.content_container, bg="#f1f5f9", padx=12, pady=10)
         self.tab_logs = tk.Frame(self.content_container, bg="#f1f5f9", padx=12, pady=10)
         self.tab_master = tk.Frame(self.content_container, bg="#f1f5f9", padx=12, pady=10)
 
-        for tab in (self.tab_main, self.tab_history, self.tab_connectivity, self.tab_logs, self.tab_master):
+        for tab in (self.tab_upload, self.tab_main, self.tab_history, self.tab_connectivity, self.tab_logs, self.tab_master):
             tab.grid(row=0, column=0, sticky="nsew")
 
         # Inisialisasi Navigasi Sidebar
-        self.nav_items_order = ["main", "history", "conn", "logs", "master"]
+        self.nav_items_order = ["upload", "main", "history", "conn", "logs", "master"]
         self.nav_tab_map = {
+            "upload": self.tab_upload,
             "main": self.tab_main,
             "history": self.tab_history,
             "conn": self.tab_connectivity,
@@ -683,6 +691,7 @@ class OmegaBatchApp:
         self.nav_btns = {}
 
         nav_labels = [
+            ("upload", tr("nav_upload")),
             ("main", tr("nav_main")),
             ("history", tr("nav_history")),
             ("conn", tr("nav_conn")),
@@ -752,10 +761,13 @@ class OmegaBatchApp:
         self.switch_nav("main")
 
         self.build_logs_tab()
+        self.build_upload_tab()
         self.build_main_tab()
         self.build_history_tab()
         self.build_connectivity_tab()
         self.build_master_tab()
+        self.populate_upload_filter_combos()
+        self.populate_po_batch_selectors()
         self.load_hardware_config()
         self.update_hardware_indicators()
         self._schedule_hardware_ui_refresh()
@@ -775,7 +787,11 @@ class OmegaBatchApp:
             else:
                 btn.config(bg="#1e293b", fg="#94a3b8", font=("Segoe UI", 9, "normal"))
 
-        if nav_id == "history":
+        if nav_id == "upload":
+            self.refresh_upload_table()
+        elif nav_id == "main":
+            self.populate_po_batch_selectors()
+        elif nav_id == "history":
             self.load_history_table()
         elif nav_id == "master":
             self.load_users_table()
@@ -1275,6 +1291,542 @@ class OmegaBatchApp:
             return s[:max_len - 3] + "..."
         return s
 
+    # ==============================================================
+    # TAB UPLOAD FILE (MANAJEMEN DATA MASTER & ANTREAN PRODUKSI v5.0)
+    # ==============================================================
+    def build_upload_tab(self):
+        """Membangun Tab Upload File untuk manajemen antrean master dan validasi berkas"""
+        # 1. Header & Deskripsi
+        f_top = tk.Frame(self.tab_upload, bg="#ffffff", relief="flat", bd=0,
+                         highlightthickness=1, highlightbackground="#cbd5e1", padx=12, pady=10)
+        f_top.pack(fill=tk.X, pady=(0, 8))
+
+        self.lbl_upload_hdr = tk.Label(f_top, text=tr("lbl_upload_title"), font=("Segoe UI", 11, "bold"), fg="#0f172a", bg="#ffffff")
+        self.lbl_upload_hdr.pack(anchor="w")
+
+        lbl_sub = tk.Label(f_top, text="Unggah berkas Excel/CSV untuk antrean master, otomatis deduplikasi, dan validasi sebelum cetak.",
+                           font=("Segoe UI", 8), fg="#64748b", bg="#ffffff")
+        lbl_sub.pack(anchor="w", pady=(2, 6))
+
+        # Action Buttons
+        f_actions = tk.Frame(f_top, bg="#ffffff")
+        f_actions.pack(fill=tk.X, pady=(4, 0))
+
+        self.btn_upload_files = ttk.Button(
+            f_actions, text=tr("btn_select_files"), style="Primary.TButton",
+            cursor="hand2", command=self.on_upload_files
+        )
+        self.btn_upload_files.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_upload_folder = ttk.Button(
+            f_actions, text=tr("btn_choose_folder"), style="Toolbar.TButton",
+            cursor="hand2", command=self.on_choose_upload_folder
+        )
+        self.btn_upload_folder.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_upload_template = ttk.Button(
+            f_actions, text=tr("btn_download_template"), style="Toolbar.TButton",
+            cursor="hand2", command=self.on_download_template
+        )
+        self.btn_upload_template.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_clear_queue = ttk.Button(
+            f_actions, text=tr("btn_clear_master"), style="Toolbar.TButton",
+            cursor="hand2", command=self.on_clear_master_queue
+        )
+        self.btn_clear_queue.pack(side=tk.RIGHT)
+
+        # 2. Filter & Counter Bar
+        f_filter = tk.Frame(self.tab_upload, bg="#ffffff", relief="flat", bd=0,
+                            highlightthickness=1, highlightbackground="#cbd5e1", padx=12, pady=8)
+        f_filter.pack(fill=tk.X, pady=(0, 8))
+
+        self.lbl_flt_po = tk.Label(f_filter, text=tr("lbl_filter_po"), font=("Segoe UI", 8, "bold"), fg="#334155", bg="#ffffff")
+        self.lbl_flt_po.pack(side=tk.LEFT, padx=(0, 4))
+        self.cb_upload_filter_po = ttk.Combobox(f_filter, state="readonly", width=14)
+        self.cb_upload_filter_po.pack(side=tk.LEFT, padx=(0, 10))
+        self.cb_upload_filter_po.bind("<<ComboboxSelected>>", self.on_upload_filter_changed)
+
+        self.lbl_flt_batch = tk.Label(f_filter, text=tr("lbl_filter_batch"), font=("Segoe UI", 8, "bold"), fg="#334155", bg="#ffffff")
+        self.lbl_flt_batch.pack(side=tk.LEFT, padx=(0, 4))
+        self.cb_upload_filter_batch = ttk.Combobox(f_filter, state="readonly", width=14)
+        self.cb_upload_filter_batch.pack(side=tk.LEFT, padx=(0, 10))
+        self.cb_upload_filter_batch.bind("<<ComboboxSelected>>", self.on_upload_filter_changed)
+
+        self.lbl_flt_status = tk.Label(f_filter, text=tr("lbl_filter_status"), font=("Segoe UI", 8, "bold"), fg="#334155", bg="#ffffff")
+        self.lbl_flt_status.pack(side=tk.LEFT, padx=(0, 4))
+        self.cb_upload_filter_status = ttk.Combobox(f_filter, values=["SEMUA", "READY", "OK", "NG", "UNUSED"], state="readonly", width=10)
+        self.cb_upload_filter_status.set("SEMUA")
+        self.cb_upload_filter_status.pack(side=tk.LEFT, padx=(0, 10))
+        self.cb_upload_filter_status.bind("<<ComboboxSelected>>", self.on_upload_filter_changed)
+
+        btn_refresh_upload = ttk.Button(f_filter, text="↻", width=3, command=self.refresh_upload_table)
+        btn_refresh_upload.pack(side=tk.LEFT, padx=(0, 10))
+
+        # Counter Chip
+        self.lbl_upload_stat_chip = tk.Label(f_filter, text="Total: 0 | READY: 0 | OK: 0 | NG: 0 | UNUSED: 0",
+                                             font=("Segoe UI", 8, "bold"), fg="#0f766e", bg="#f0fdfa",
+                                             highlightthickness=1, highlightbackground="#99f6e4", padx=8, pady=3)
+        self.lbl_upload_stat_chip.pack(side=tk.RIGHT)
+
+        # 3. Master Data Treeview
+        card_tree = tk.Frame(self.tab_upload, bg="#ffffff", relief="flat", bd=0,
+                             highlightthickness=1, highlightbackground="#cbd5e1")
+        card_tree.pack(fill=tk.BOTH, expand=True)
+
+        cols = ("id", "time", "file", "sku", "coupon", "matl", "po", "batch", "status")
+        self.tree_master = ttk.Treeview(card_tree, columns=cols, show='headings', height=14)
+        self.tree_master.heading("id", text=tr("col_upload_id"))
+        self.tree_master.heading("time", text=tr("col_upload_time"))
+        self.tree_master.heading("file", text=tr("col_upload_file"))
+        self.tree_master.heading("sku", text=tr("col_upload_sku"))
+        self.tree_master.heading("coupon", text=tr("col_upload_coupon"))
+        self.tree_master.heading("matl", text=tr("col_upload_mat"))
+        self.tree_master.heading("po", text=tr("col_upload_po"))
+        self.tree_master.heading("batch", text=tr("col_upload_batch"))
+        self.tree_master.heading("status", text=tr("col_upload_status"))
+
+        self.tree_master.column("id", width=45, anchor=tk.CENTER)
+        self.tree_master.column("time", width=125, anchor=tk.CENTER)
+        self.tree_master.column("file", width=140)
+        self.tree_master.column("sku", width=110)
+        self.tree_master.column("coupon", width=160)
+        self.tree_master.column("matl", width=150)
+        self.tree_master.column("po", width=95, anchor=tk.CENTER)
+        self.tree_master.column("batch", width=95, anchor=tk.CENTER)
+        self.tree_master.column("status", width=80, anchor=tk.CENTER)
+
+        sb_v = ttk.Scrollbar(card_tree, orient="vertical", command=self.tree_master.yview)
+        self.tree_master.configure(yscrollcommand=sb_v.set)
+        sb_v.pack(side=tk.RIGHT, fill=tk.Y)
+
+        sb_h = ttk.Scrollbar(card_tree, orient="horizontal", command=self.tree_master.xview)
+        self.tree_master.configure(xscrollcommand=sb_h.set)
+        sb_h.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.tree_master.pack(fill=tk.BOTH, expand=True)
+
+        self.tree_master.tag_configure('ready', background='#ffffff', foreground='#0f172a')
+        self.tree_master.tag_configure('ok', background='#f0fdf4', foreground='#166534')
+        self.tree_master.tag_configure('ng', background='#fef2f2', foreground='#991b1b')
+        self.tree_master.tag_configure('unused', background='#f8fafc', foreground='#94a3b8')
+
+    def populate_upload_filter_combos(self):
+        """Memperbarui daftar pilihan filter PO dan Batch di Tab Upload"""
+        if not hasattr(self, 'cb_upload_filter_po') or not hasattr(self, 'cb_upload_filter_batch'):
+            return
+        pos = self.data_manager.get_available_pos()
+        cur_po = self.cb_upload_filter_po.get()
+        self.cb_upload_filter_po['values'] = ["SEMUA"] + pos
+        if cur_po in (["SEMUA"] + pos):
+            self.cb_upload_filter_po.set(cur_po)
+        else:
+            self.cb_upload_filter_po.set("SEMUA")
+
+        cur_po_filter = self.cb_upload_filter_po.get()
+        po_param = None if cur_po_filter in ("SEMUA", "") else cur_po_filter
+        batches = self.data_manager.get_available_batches(po=po_param)
+        cur_batch = self.cb_upload_filter_batch.get()
+        self.cb_upload_filter_batch['values'] = ["SEMUA"] + batches
+        if cur_batch in (["SEMUA"] + batches):
+            self.cb_upload_filter_batch.set(cur_batch)
+        else:
+            self.cb_upload_filter_batch.set("SEMUA")
+
+    def on_upload_filter_changed(self, event=None):
+        """Handler saat filter PO, Batch, atau Status diubah di Tab Upload"""
+        self.refresh_upload_table(refresh_combos=False)
+
+    def refresh_upload_table(self, refresh_combos=True):
+        """Menyegarkan data pada tabel master queue sesuai filter PO, Batch, dan Status"""
+        if not hasattr(self, 'tree_master'):
+            return
+        flt_po = self.cb_upload_filter_po.get().strip() if hasattr(self, 'cb_upload_filter_po') else ""
+        flt_batch = self.cb_upload_filter_batch.get().strip() if hasattr(self, 'cb_upload_filter_batch') else ""
+        flt_st = self.cb_upload_filter_status.get().strip() if hasattr(self, 'cb_upload_filter_status') else ""
+
+        df = self.data_manager.get_master_queue(po=flt_po, batch=flt_batch, status=flt_st)
+        for it in self.tree_master.get_children():
+            self.tree_master.delete(it)
+
+        total_cnt = len(df)
+        ready_cnt = 0
+        ok_cnt = 0
+        ng_cnt = 0
+        unused_cnt = 0
+
+        if not df.empty:
+            for _, r in df.iterrows():
+                st = str(r.get("Status", "READY")).strip().upper()
+                if st == "READY":
+                    ready_cnt += 1
+                    tag = ('ready',)
+                elif st == "OK":
+                    ok_cnt += 1
+                    tag = ('ok',)
+                elif st == "NG":
+                    ng_cnt += 1
+                    tag = ('ng',)
+                elif st == "UNUSED":
+                    unused_cnt += 1
+                    tag = ('unused',)
+                else:
+                    tag = ()
+
+                self.tree_master.insert("", tk.END, values=(
+                    r.get("ID", "-"),
+                    r.get("Upload_Time", "-"),
+                    r.get("Source_File", "-"),
+                    r.get("SKU", "-"),
+                    r.get("Coupon", "-"),
+                    r.get("Material", "-"),
+                    r.get("PO", "-"),
+                    r.get("Batch", "-"),
+                    st
+                ), tags=tag)
+
+        # Update status badge/chip
+        if hasattr(self, 'lbl_upload_stat_chip'):
+            self.lbl_upload_stat_chip.config(
+                text=f"Total: {total_cnt} | READY: {ready_cnt} | OK: {ok_cnt} | NG: {ng_cnt} | UNUSED: {unused_cnt}"
+            )
+        if refresh_combos:
+            self.populate_upload_filter_combos()
+            self.populate_po_batch_selectors()
+
+    def on_upload_files(self):
+        """Memilih dan mengunggah satu atau beberapa berkas Excel/CSV ke antrean master"""
+        files = filedialog.askopenfilenames(
+            title="Pilih Berkas Master (Excel / CSV)",
+            filetypes=[("Excel & CSV", "*.xlsx *.xls *.csv"), ("All Files", "*.*")]
+        )
+        if files:
+            summary = self.data_manager.upload_and_clean_files(list(files))
+            self.show_upload_validation_dialog(summary)
+            self.refresh_upload_table(refresh_combos=True)
+            self.populate_po_batch_selectors()
+
+    def on_choose_upload_folder(self):
+        """Memilih folder untuk memuat seluruh berkas Excel/CSV di dalamnya ke antrean master"""
+        folder = filedialog.askdirectory(title="Pilih Folder Berkas Master")
+        if folder:
+            valid_exts = ('.xlsx', '.xls', '.csv')
+            found_files = []
+            for fname in os.listdir(folder):
+                if fname.startswith(('~', 'temp_')):
+                    continue
+                ext = os.path.splitext(fname)[1].lower()
+                if ext in valid_exts:
+                    found_files.append(os.path.join(folder, fname))
+
+            if found_files:
+                summary = self.data_manager.upload_and_clean_files(found_files)
+                self.show_upload_validation_dialog(summary)
+                self.refresh_upload_table(refresh_combos=True)
+                self.populate_po_batch_selectors()
+            else:
+                messagebox.showinfo("Folder Kosong", "Tidak ditemukan berkas Excel/CSV di dalam folder tersebut.", parent=self.root)
+
+    def on_download_template(self):
+        """Mengunduh berkas template Excel kosong dengan kolom standar"""
+        target = filedialog.asksaveasfilename(
+            title="Unduh Template Excel",
+            defaultextension=".xlsx",
+            initialfile="Template_Master_Omega.xlsx",
+            filetypes=[("Excel Files", "*.xlsx")]
+        )
+        if target:
+            if self.data_manager.generate_excel_template(target):
+                messagebox.showinfo("Sukses", f"Berkas template Excel berhasil dibuat di:\n{target}", parent=self.root)
+            else:
+                messagebox.showerror("Gagal", "Gagal membuat berkas template Excel.", parent=self.root)
+
+    def on_clear_master_queue(self):
+        """Menghapus data dari antrean master (sesuai filter aktif atau keseluruhan)"""
+        flt_po = self.cb_upload_filter_po.get().strip() if hasattr(self, 'cb_upload_filter_po') else "SEMUA"
+        flt_batch = self.cb_upload_filter_batch.get().strip() if hasattr(self, 'cb_upload_filter_batch') else "SEMUA"
+
+        if flt_po not in ("SEMUA", "") and flt_batch not in ("SEMUA", ""):
+            msg = f"Hapus seluruh data antrean untuk PO: {flt_po} | Batch: {flt_batch}?"
+            po_arg, batch_arg = flt_po, flt_batch
+        elif flt_po not in ("SEMUA", ""):
+            msg = f"Hapus seluruh data antrean untuk PO: {flt_po}?"
+            po_arg, batch_arg = flt_po, None
+        else:
+            msg = "Apakah Anda yakin ingin MENGHAPUS SELURUH antrean data master?"
+            po_arg, batch_arg = None, None
+
+        if messagebox.askyesno("Konfirmasi Bersihkan Antrean", msg, parent=self.root):
+            deleted = self.data_manager.clear_master_items(po=po_arg, batch=batch_arg)
+            messagebox.showinfo("Selesai", f"{deleted} data antrean berhasil dihapus.", parent=self.root)
+            self.refresh_upload_table(refresh_combos=True)
+            self.populate_po_batch_selectors()
+
+    def show_upload_validation_dialog(self, summary: dict):
+        """Menampilkan dialog ringkasan hasil validasi & cleaning berkas (UX Bab 3.4 & 3.5)"""
+        dlg = tk.Toplevel(self.root)
+        dlg.title(tr("dlg_upload_summary_title"))
+        dlg.geometry("640x500")
+        dlg.minsize(550, 420)
+        dlg.transient(self.root)
+        dlg.grab_set()
+
+        container = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=16)
+        container.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(container, text=tr("dlg_upload_summary_title"), font=("Segoe UI", 12, "bold"),
+                 fg="#0f172a", bg="#f8fafc").pack(anchor="w", pady=(0, 4))
+        
+        files_count = summary.get("files_processed", 1)
+        sub_text = f"Hasil pemeriksaan dari {files_count} berkas yang dimuat:"
+        tk.Label(container, text=sub_text, font=("Segoe UI", 9), fg="#64748b", bg="#f8fafc").pack(anchor="w", pady=(0, 12))
+
+        # 3 KPI Cards: DIMUAT, SAH, TIDAK SAH
+        f_cards = tk.Frame(container, bg="#f8fafc")
+        f_cards.pack(fill=tk.X, pady=(0, 14))
+
+        # Card Dimuat
+        c_load = tk.Frame(f_cards, bg="#ffffff", relief="flat", highlightthickness=1, highlightbackground="#cbd5e1", padx=12, pady=10)
+        c_load.pack(side=tk.LEFT, expand=True, fill=tk.BOTH, padx=(0, 5))
+        tk.Label(c_load, text=tr("card_total_loaded"), font=("Segoe UI", 8, "bold"), fg="#475569", bg="#ffffff").pack()
+        tk.Label(c_load, text=str(summary.get("total_loaded", 0)), font=("Segoe UI", 20, "bold"), fg="#1e293b", bg="#ffffff").pack()
+
+        # Card Sah
+        c_valid = tk.Frame(f_cards, bg="#f0fdf4", relief="flat", highlightthickness=1, highlightbackground="#86efac", padx=12, pady=10)
+        c_valid.pack(side=tk.LEFT, expand=True, fill=tk.BOTH, padx=(5, 5))
+        tk.Label(c_valid, text=tr("card_valid_count"), font=("Segoe UI", 8, "bold"), fg="#15803d", bg="#f0fdf4").pack()
+        tk.Label(c_valid, text=str(summary.get("valid_count", 0)), font=("Segoe UI", 20, "bold"), fg="#16a34a", bg="#f0fdf4").pack()
+
+        # Card Tidak Sah
+        c_invalid = tk.Frame(f_cards, bg="#fef2f2", relief="flat", highlightthickness=1, highlightbackground="#fca5a5", padx=12, pady=10)
+        c_invalid.pack(side=tk.LEFT, expand=True, fill=tk.BOTH, padx=(5, 0))
+        tk.Label(c_invalid, text=tr("card_invalid_count"), font=("Segoe UI", 8, "bold"), fg="#b91c1c", bg="#fef2f2").pack()
+        tk.Label(c_invalid, text=str(summary.get("invalid_count", 0)), font=("Segoe UI", 20, "bold"), fg="#dc2626", bg="#fef2f2").pack()
+
+        # Tabel Baris Ditolak jika ada
+        rejected_rows = summary.get("rejected_rows", [])
+        if rejected_rows:
+            lbl_rej = tk.Label(container, text="Daftar Baris Tidak Sah (Ditolak):", font=("Segoe UI", 9, "bold"), fg="#b91c1c", bg="#f8fafc")
+            lbl_rej.pack(anchor="w", pady=(4, 4))
+
+            f_rej_tree = tk.Frame(container, bg="#ffffff", highlightthickness=1, highlightbackground="#fca5a5")
+            f_rej_tree.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+
+            rej_cols = ("row", "file", "coupon", "reason")
+            tree_rej = ttk.Treeview(f_rej_tree, columns=rej_cols, show='headings', height=6)
+            tree_rej.heading("row", text=tr("col_rejected_row"))
+            tree_rej.heading("file", text=tr("col_rejected_file"))
+            tree_rej.heading("coupon", text=tr("col_upload_coupon"))
+            tree_rej.heading("reason", text=tr("col_rejected_reason"))
+
+            tree_rej.column("row", width=55, anchor=tk.CENTER)
+            tree_rej.column("file", width=140)
+            tree_rej.column("coupon", width=150)
+            tree_rej.column("reason", width=240)
+
+            sb_rej = ttk.Scrollbar(f_rej_tree, orient="vertical", command=tree_rej.yview)
+            tree_rej.configure(yscrollcommand=sb_rej.set)
+            sb_rej.pack(side=tk.RIGHT, fill=tk.Y)
+            tree_rej.pack(fill=tk.BOTH, expand=True)
+
+            for r in rejected_rows:
+                tree_rej.insert("", "end", values=(
+                    r.get("Row", "-"),
+                    r.get("File", "-"),
+                    r.get("Coupon", "-"),
+                    r.get("Reason", "-")
+                ))
+
+        # Bottom Buttons
+        f_bot = tk.Frame(container, bg="#f8fafc")
+        f_bot.pack(fill=tk.X, pady=(6, 0))
+
+        if rejected_rows:
+            def _export_csv():
+                fp = filedialog.asksaveasfilename(
+                    parent=dlg,
+                    title="Simpan CSV Baris Ditolak",
+                    defaultextension=".csv",
+                    initialfile="Baris_Ditolak_Omega.csv",
+                    filetypes=[("CSV Files", "*.csv")]
+                )
+                if fp:
+                    if self.data_manager.export_rejected_rows_csv(rejected_rows, fp):
+                        messagebox.showinfo("Sukses", f"Daftar baris ditolak berhasil disimpan ke:\n{fp}", parent=dlg)
+
+            btn_dl_rej = ttk.Button(f_bot, text=tr("btn_export_rejected_csv"), style="Toolbar.TButton", command=_export_csv)
+            btn_dl_rej.pack(side=tk.LEFT)
+
+        btn_ok = ttk.Button(f_bot, text="OK", style="Primary.TButton", width=12, command=dlg.destroy)
+        btn_ok.pack(side=tk.RIGHT)
+
+    # ==============================================================
+    # HELPER METODE SELEKSI PO & BATCH UNTUK TAB PRINT QR (ver5.0)
+    # ==============================================================
+    def populate_po_batch_selectors(self):
+        """Memperbarui dropdown seleksi PO dan Batch untuk Tab Print QR"""
+        if not hasattr(self, 'cb_active_po') or not hasattr(self, 'cb_active_batch'):
+            return
+        pos = self.data_manager.get_available_pos()
+        self.cb_active_po['values'] = pos
+        cur_po = self.cb_active_po.get().strip()
+        if cur_po and cur_po in pos:
+            self.cb_active_po.set(cur_po)
+        elif pos:
+            self.cb_active_po.set(pos[0])
+        else:
+            self.cb_active_po.set("")
+            self.cb_active_batch.set("")
+            self.cb_active_batch['values'] = []
+            self.selected_po = ""
+            self.selected_batch = ""
+            if hasattr(self, 'lbl_batch_info_chip'):
+                self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_no_file")))
+            return
+
+        self.on_po_selected()
+
+    def on_po_selected(self, event=None):
+        """Dipanggil saat pengguna memilih salah satu nomor PO di Tab Print QR"""
+        if not hasattr(self, 'cb_active_po') or not hasattr(self, 'cb_active_batch'):
+            return
+        po_val = self.cb_active_po.get().strip()
+        self.selected_po = po_val
+        batches = self.data_manager.get_available_batches(po=po_val)
+        self.cb_active_batch['values'] = batches
+        cur_b = self.cb_active_batch.get().strip()
+        if cur_b and cur_b in batches:
+            self.cb_active_batch.set(cur_b)
+        elif batches:
+            self.cb_active_batch.set(batches[0])
+        else:
+            self.cb_active_batch.set("")
+            self.selected_batch = ""
+            return
+
+        self.on_batch_selected()
+
+    def on_batch_selected(self, event=None):
+        """Dipanggil saat nomor Batch dipilih pada Tab Print QR"""
+        if not hasattr(self, 'cb_active_batch'):
+            return
+        batch_val = self.cb_active_batch.get().strip()
+        self.selected_batch = batch_val
+        if self.selected_po and self.selected_batch:
+            self.load_batch_from_master(self.selected_po, self.selected_batch)
+
+    def load_batch_from_master(self, po: str, batch: str):
+        """Memuat antrean kupon dari master queue ke memory & tabel cetak untuk PO & Batch terpilih"""
+        df_batch = self.data_manager.get_master_queue(po=po, batch=batch)
+        if df_batch.empty:
+            return
+
+        self.selected_po = po
+        self.selected_batch = batch
+        self.current_filename = f"PO_{po}_Batch_{batch}.xlsx"
+        self.current_work_order_id = f"PO_{po}_Batch_{batch}"
+        self.df = df_batch
+        self.total_load_data = len(df_batch)
+        self.raw_master_batch_data = df_batch.to_dict('records')
+
+        summary = self.data_manager.get_batch_summary(po, batch)
+        chip_txt = f"SKU: {summary['sku']} | Mat: {summary['material']} | PO: {po} | Batch: {batch} | Total: {summary['total']} Box"
+        if hasattr(self, 'lbl_batch_info_chip'):
+            self.lbl_batch_info_chip.config(text=self._format_chip_text(chip_txt, max_len=45))
+
+        # Terapkan filter tabel aktif
+        self.apply_table_filter()
+
+        # Update counters & gauge
+        self.count_ok = summary['ok']
+        self.count_ng = summary['ng']
+        self.stat_ok.set(str(self.count_ok))
+        self.stat_ng.set(str(self.count_ng))
+        self.stat_total.set(str(summary['total']))
+        self.current_judgments = summary['ok'] + summary['ng']
+        self.total_valid_print_data = summary['total']
+        if hasattr(self, 'draw_progress_gauge'):
+            self.draw_progress_gauge(self.current_judgments, summary['total'], 0)
+
+        # Log & auto start
+        self.log_msg(f"[BATCH SELECT] PO: {po} | Batch: {batch} dimuat ({summary['total']} total, {summary['ready']} ready, {summary['ok']} OK, {summary['ng']} NG, {summary['unused']} UNUSED)")
+        threading.Thread(target=self.auto_start_printer, daemon=True).start()
+        self.start_warmup_lock(10)
+
+    def set_table_filter(self, filter_mode: str):
+        """Menyaring tampilan kupon pada tabel Print QR (SEMUA / OK / NG) sesuai UX Bab 4.3"""
+        self.active_table_filter = filter_mode
+        if hasattr(self, 'btn_filter_all'):
+            if filter_mode == "SEMUA":
+                self.btn_filter_all.config(bg="#2563eb", fg="#ffffff")
+            else:
+                self.btn_filter_all.config(bg="#f1f5f9", fg="#334155")
+        if hasattr(self, 'btn_filter_ok'):
+            if filter_mode == "OK":
+                self.btn_filter_ok.config(bg="#16a34a", fg="#ffffff")
+            else:
+                self.btn_filter_ok.config(bg="#f1f5f9", fg="#166534")
+        if hasattr(self, 'btn_filter_ng'):
+            if filter_mode == "NG":
+                self.btn_filter_ng.config(bg="#dc2626", fg="#ffffff")
+            else:
+                self.btn_filter_ng.config(bg="#f1f5f9", fg="#991b1b")
+
+        self.apply_table_filter()
+
+    def apply_table_filter(self):
+        """Menerapkan filter tabel Print QR tanpa mengubah data master queue"""
+        if not hasattr(self, 'tree'):
+            return
+        self.table_items_data.clear()
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+
+        items = getattr(self, 'raw_master_batch_data', [])
+        filter_mode = getattr(self, 'active_table_filter', "SEMUA")
+
+        idx_display = 1
+        for row in items:
+            st = str(row.get("Status", "READY")).strip().upper()
+            if filter_mode == "OK" and st != "OK":
+                continue
+            if filter_mode == "NG" and st != "NG":
+                continue
+
+            sku_val = str(row.get("SKU", "-"))
+            coupon_val = str(row.get("Coupon", "-"))
+            mat_val = str(row.get("Material", "-"))
+            r1_val = str(row.get("Reader1", ""))
+            r2_val = str(row.get("Reader2", ""))
+
+            if st == "OK":
+                tag = ('ok',)
+                st_key = "st_qc_ok"
+            elif st == "NG":
+                tag = ('ng',)
+                st_key = "st_qc_ng"
+            elif st == "UNUSED":
+                tag = ('unused',)
+                st_key = "st_unused"
+            else:
+                tag = ()
+                st_key = "st_ready_print"
+
+            status_str = tr(st_key)
+            item_id = self.tree.insert("", tk.END, values=(idx_display, sku_val, coupon_val, mat_val, status_str, r1_val, r2_val), tags=tag)
+            self.table_items_data[item_id] = {
+                'no': idx_display,
+                'sku': sku_val,
+                'qr': coupon_val,
+                'mat': mat_val,
+                'status': status_str,
+                'status_key': st_key,
+                'status_args': {},
+                'r1': r1_val,
+                'r2': r2_val
+            }
+            idx_display += 1
+
     def build_main_tab(self):
         """Membangun tab Operasi Cetak dengan layout 2 kolom: Kiri (Data & Tabel) | Kanan (Metrik & Kontrol)"""
         # Container 2 Kolom
@@ -1293,7 +1845,7 @@ class OmegaBatchApp:
         left_pane = tk.Frame(main_panes, bg="#f1f5f9")
         left_pane.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10))
 
-        # Card 1: Sumber Data & Pemetaan Kolom (Flat White Card dengan Soft Border)
+        # Card 1: Seleksi PO & Batch Produksi dari Antrean Master (ver5.0)
         card_src = tk.Frame(
             left_pane, bg="#ffffff", relief="flat", bd=0,
             highlightthickness=1, highlightbackground="#cbd5e1", highlightcolor="#cbd5e1",
@@ -1301,49 +1853,68 @@ class OmegaBatchApp:
         )
         card_src.pack(fill=tk.X, pady=(0, 8))
 
-        self.lbl_data_source = tk.Label(card_src, text=tr("lbl_data_source"), font=("Segoe UI", 9, "bold"), fg="#0f172a", bg="#ffffff")
-        self.lbl_data_source.pack(side=tk.LEFT, padx=(0, 8))
+        f_po_batch = tk.Frame(card_src, bg="#ffffff")
+        f_po_batch.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        self.btn_load = ttk.Button(
-            card_src, text=tr("btn_select_file"), style="Toolbar.TButton",
-            cursor="hand2", command=self.load_file
-        )
-        self.btn_load.pack(side=tk.LEFT, padx=(0, 5))
+        self.lbl_po_selector = tk.Label(f_po_batch, text=tr("lbl_po_selector"), font=("Segoe UI", 8, "bold"), fg="#0f172a", bg="#ffffff")
+        self.lbl_po_selector.pack(side=tk.LEFT, padx=(0, 3))
 
-        self.btn_api = ttk.Button(
-            card_src, text=tr("btn_fetch_api"), style="Primary.TButton",
-            cursor="hand2", command=self.open_fetch_api_dialog
-        )
-        self.btn_api.pack(side=tk.LEFT, padx=(0, 8))
+        self.cb_active_po = ttk.Combobox(f_po_batch, state="readonly", width=12)
+        self.cb_active_po.pack(side=tk.LEFT, padx=(0, 6))
+        self.cb_active_po.bind("<<ComboboxSelected>>", self.on_po_selected)
 
-        self.lbl_file_chip = tk.Label(
-            card_src, text=self._format_chip_text(tr("lbl_no_file")), font=("Segoe UI", 8, "bold"),
+        self.lbl_batch_selector = tk.Label(f_po_batch, text=tr("lbl_batch_selector"), font=("Segoe UI", 8, "bold"), fg="#0f172a", bg="#ffffff")
+        self.lbl_batch_selector.pack(side=tk.LEFT, padx=(0, 3))
+
+        self.cb_active_batch = ttk.Combobox(f_po_batch, state="readonly", width=12)
+        self.cb_active_batch.pack(side=tk.LEFT, padx=(0, 6))
+        self.cb_active_batch.bind("<<ComboboxSelected>>", self.on_batch_selected)
+
+        self.btn_refresh_po_batch = ttk.Button(f_po_batch, text="↻", width=3, command=self.populate_po_batch_selectors)
+        self.btn_refresh_po_batch.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.lbl_batch_info_chip = tk.Label(
+            f_po_batch, text=self._format_chip_text(tr("lbl_no_file")), font=("Segoe UI", 8, "bold"),
             fg="#0f766e", bg="#f0fdfa", relief="flat", bd=0,
             highlightthickness=1, highlightbackground="#99f6e4", padx=8, pady=4
         )
-        self.lbl_file_chip.pack(side=tk.LEFT, padx=(0, 8))
+        self.lbl_batch_info_chip.pack(side=tk.LEFT, padx=(0, 6))
+        self.lbl_file_chip = self.lbl_batch_info_chip
 
-        # Kelompok Pemetaan Kolom & Tombol Segarkan di sisi Kanan Baris Data Source
-        f_map = tk.Frame(card_src, bg="#ffffff")
-        f_map.pack(side=tk.RIGHT)
+        # Backward compatibility widget holders (tersembunyi dari layar utama)
+        f_compat = tk.Frame(card_src)
+        self.lbl_data_source = tk.Label(f_compat, text=tr("lbl_data_source"))
+        self.btn_load = ttk.Button(f_compat, text=tr("btn_select_file"), command=self.load_file)
+        self.btn_api = ttk.Button(f_compat, text=tr("btn_fetch_api"), command=self.open_fetch_api_dialog)
+        self.btn_apply_col = ttk.Button(f_compat, text=tr("btn_apply"), command=self.update_table)
+        self.cb_matl = ttk.Combobox(f_compat, textvariable=self.sel_matl)
+        self.cb_qr = ttk.Combobox(f_compat, textvariable=self.sel_qr)
+        self.cb_sku = ttk.Combobox(f_compat, textvariable=self.sel_sku)
 
-        self.btn_apply_col = ttk.Button(
-            f_map, text=tr("btn_apply"), style="Toolbar.TButton",
-            cursor="hand2", command=self.update_table
+        # Quick Filter Pills [SEMUA] [OK] [NG] di sisi kanan baris atas tabel (UX Bab 4.3)
+        f_pills = tk.Frame(card_src, bg="#ffffff")
+        f_pills.pack(side=tk.RIGHT)
+
+        self.btn_filter_all = tk.Button(
+            f_pills, text=tr("btn_filter_all"), font=("Segoe UI", 8, "bold"),
+            bg="#2563eb", fg="#ffffff", relief="flat", bd=0, padx=8, pady=3, cursor="hand2",
+            command=lambda: self.set_table_filter("SEMUA")
         )
-        self.btn_apply_col.pack(side=tk.RIGHT, padx=(6, 0))
+        self.btn_filter_all.pack(side=tk.LEFT, padx=(0, 2))
 
-        self.cb_matl = ttk.Combobox(f_map, textvariable=self.sel_matl, state="readonly", width=9)
-        self.cb_matl.pack(side=tk.RIGHT, padx=(0, 2))
-        tk.Label(f_map, text="Matl:", font=("Segoe UI", 8, "bold"), fg="#64748b", bg="#ffffff").pack(side=tk.RIGHT, padx=(4, 2))
+        self.btn_filter_ok = tk.Button(
+            f_pills, text=tr("btn_filter_ok"), font=("Segoe UI", 8, "bold"),
+            bg="#f1f5f9", fg="#166534", relief="flat", bd=0, padx=8, pady=3, cursor="hand2",
+            command=lambda: self.set_table_filter("OK")
+        )
+        self.btn_filter_ok.pack(side=tk.LEFT, padx=(0, 2))
 
-        self.cb_qr = ttk.Combobox(f_map, textvariable=self.sel_qr, state="readonly", width=9)
-        self.cb_qr.pack(side=tk.RIGHT, padx=(0, 2))
-        tk.Label(f_map, text="QR:", font=("Segoe UI", 8, "bold"), fg="#64748b", bg="#ffffff").pack(side=tk.RIGHT, padx=(4, 2))
-
-        self.cb_sku = ttk.Combobox(f_map, textvariable=self.sel_sku, state="readonly", width=9)
-        self.cb_sku.pack(side=tk.RIGHT, padx=(0, 2))
-        tk.Label(f_map, text="SKU:", font=("Segoe UI", 8, "bold"), fg="#64748b", bg="#ffffff").pack(side=tk.RIGHT, padx=(0, 2))
+        self.btn_filter_ng = tk.Button(
+            f_pills, text=tr("btn_filter_ng"), font=("Segoe UI", 8, "bold"),
+            bg="#f1f5f9", fg="#991b1b", relief="flat", bd=0, padx=8, pady=3, cursor="hand2",
+            command=lambda: self.set_table_filter("NG")
+        )
+        self.btn_filter_ng.pack(side=tk.LEFT, padx=(0, 2))
 
         # Card 2: Tabel Data Full-Width dengan Scrollbar
         card_table = tk.Frame(
@@ -1352,18 +1923,22 @@ class OmegaBatchApp:
         )
         card_table.pack(fill=tk.BOTH, expand=True)
 
-        cols = ("no", "sku", "kupon", "matl", "status")
-        self.tree = ttk.Treeview(card_table, columns=cols, show='headings', height=12)
+        cols = ("no", "sku", "kupon", "matl", "status", "r1", "r2")
+        self.tree = ttk.Treeview(card_table, columns=cols, displaycolumns=("no", "sku", "kupon", "matl", "r1", "r2", "status"), show='headings', height=12)
         self.tree.heading("no", text=tr("col_no"))
         self.tree.heading("sku", text=tr("col_sku"))
         self.tree.heading("kupon", text=tr("col_qr"))
         self.tree.heading("matl", text=tr("col_matl"))
+        self.tree.heading("r1", text="Reader 1")
+        self.tree.heading("r2", text="Reader 2")
         self.tree.heading("status", text=tr("col_status"))
-        self.tree.column("no", width=50, anchor=tk.CENTER)
-        self.tree.column("sku", width=170)
-        self.tree.column("kupon", width=230)
+        self.tree.column("no", width=45, anchor=tk.CENTER)
+        self.tree.column("sku", width=140)
+        self.tree.column("kupon", width=190)
         self.tree.column("matl", width=140)
-        self.tree.column("status", width=140, anchor=tk.CENTER)
+        self.tree.column("r1", width=110)
+        self.tree.column("r2", width=110)
+        self.tree.column("status", width=120, anchor=tk.CENTER)
 
         sb_tree = ttk.Scrollbar(card_table, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb_tree.set)
@@ -1373,6 +1948,7 @@ class OmegaBatchApp:
         self.tree.tag_configure('waiting', background='#fffbeb', foreground='#92400e')
         self.tree.tag_configure('ok', background='#f0fdf4', foreground='#166534')
         self.tree.tag_configure('ng', background='#fef2f2', foreground='#991b1b')
+        self.tree.tag_configure('unused', background='#f8fafc', foreground='#94a3b8')
         self.tree.tag_configure('duplicate', background='#fff1f2', foreground='#9f1239')
 
         # ==========================================
@@ -2709,32 +3285,9 @@ class OmegaBatchApp:
                 if hasattr(self, 'draw_progress_gauge'):
                     self.draw_progress_gauge(0, self.total_load_data, 0) 
 
-                # Cek apakah ada Checkpoint Batch yang belum tuntas untuk file ini (Solusi 5)
-                chk = self.data_manager.load_batch_checkpoint(self.current_filename)
-                if chk and chk.get('is_active') and chk.get('current_judgments', 0) > 0:
-                    judged_cnt = chk.get('current_judgments', 0)
-                    total_v = chk.get('total_valid_print_data', self.total_load_data)
-                    msg_cp = tr(
-                        "chk_detected_msg",
-                        filename=self.current_filename,
-                        judged=judged_cnt,
-                        total=total_v,
-                        time=chk.get('batch_start_time', '-')
-                    )
-                    if messagebox.askyesno(tr("chk_detected_title"), msg_cp):
-                        self.resumed_checkpoint = chk
-                        self.checkpoint_judged_map = chk.get('judged_indices', {})
-                        self.log_msg(tr("chk_log_resumed", judged=judged_cnt))
-                    else:
-                        self.data_manager.clear_batch_checkpoint()
-                        self.resumed_checkpoint = None
-                        self.checkpoint_judged_map = {}
-                        self.reset_stats()
-                        self.log_msg(tr("chk_log_cancelled"))
-                else:
-                    self.resumed_checkpoint = None
-                    self.checkpoint_judged_map = {}
-                    self.reset_stats() 
+                self.resumed_checkpoint = None
+                self.checkpoint_judged_map = {}
+                self.reset_stats() 
                 
                 cols = self.df.columns.tolist()
                 self.cb_sku['values'] = cols
@@ -2809,19 +3362,6 @@ class OmegaBatchApp:
                     st_key, st_args = "st_err_empty_qr", {}
                     tag = ('duplicate',)
                     dup_file_count += 1
-                # Prioritas 1: Sesi checkpoint yang di-resume
-                elif self.resumed_checkpoint and idx_str in self.checkpoint_judged_map:
-                    j_info = self.checkpoint_judged_map[idx_str]
-                    j_status = j_info.get("status", "OK")
-                    if j_status == "OK":
-                        st_key, st_args = "st_qc_ok_restored", {}
-                        tag = ('ok',)
-                    elif j_status == "REMOVED":
-                        st_key, st_args = "st_removed_restored", {}
-                        tag = ('ng',)
-                    else:
-                        st_key, st_args = "st_qc_ng_restored", {}
-                        tag = ('ng',)
                 elif raw_qr in past_coupons:
                     past_info = past_coupons[raw_qr]
                     ts_date = past_info.get('timestamp', '')[:10]
@@ -2855,19 +3395,7 @@ class OmegaBatchApp:
             valid_count = len(self.df) - total_duplicate
             self.total_valid_print_data = valid_count
 
-            if self.resumed_checkpoint:
-                self.history_records = list(self.resumed_checkpoint.get('history_records', []))
-                self.count_ok = self.resumed_checkpoint.get('stat_ok', 0)
-                self.count_ng = self.resumed_checkpoint.get('stat_ng', 0)
-                self.current_judgments = self.resumed_checkpoint.get('current_judgments', 0)
-                self.batch_start_time = self.resumed_checkpoint.get('batch_start_time', datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
-                self.print_cycle = self.resumed_checkpoint.get('print_cycle', 1)
-                self.stat_ok.set(str(self.count_ok))
-                self.stat_ng.set(str(self.count_ng))
-                remaining_count = max(0, valid_count - self.current_judgments)
-                self.stat_total.set(tr("stat_rem", valid=valid_count, rem=remaining_count))
-                self.log_msg(f"[CHECKPOINT] Status dipulihkan: OK={self.count_ok}, NG={self.count_ng}. Sisa kardus siap cetak: {remaining_count} data.")
-            elif total_duplicate > 0:
+            if total_duplicate > 0:
                 self.stat_total.set(tr("stat_skip", valid=valid_count, skip=total_duplicate))
                 warn_msg = tr("dup_warn_header", total=total_duplicate)
                 if dup_30d_count > 0:
@@ -3042,43 +3570,30 @@ class OmegaBatchApp:
         all_items = self.tree.get_children()
         if not all_items: return messagebox.showwarning("!", "Tabel Kosong!")
 
-        # Filter hanya data yang BUKAN duplikat dan BELUM pernah selesai di-judge (Solusi 5 Checkpoint)
+        # Filter hanya data yang BUKAN duplikat, BELUM pernah selesai di-judge, dan BUKAN UNUSED
         items_to_print = [
             it for it in all_items 
             if 'duplicate' not in self.tree.item(it, 'tags')
             and 'ok' not in self.tree.item(it, 'tags')
             and 'ng' not in self.tree.item(it, 'tags')
+            and 'unused' not in self.tree.item(it, 'tags')
         ]
 
         if not items_to_print:
-            # Cek jika terdapat kardus NG yang dapat di-reprint
-            ng_items = [it for it in all_items if 'ng' in self.tree.item(it, 'tags')]
-            if ng_items:
-                if messagebox.askyesno("Reprint NG", f"Semua data normal telah selesai, namun terdapat {len(ng_items)} kardus NG (Reject).\n\nMulai proses REPRINT untuk kardus NG sekarang?", parent=self.root):
-                    self.ng_list = list(ng_items)
-                    self.print_cycle += 1
-                    self.log_msg(f"=== MEMULAI RE-PRINT CYCLE {self.print_cycle} ===")
-                    items_to_reprint = list(self.ng_list)
-                    self.ng_list.clear()
-                    self.count_ng = 0
-                    self.expected_total_judgments = len(items_to_reprint)
-                    self.current_judgments = 0
-                    self.update_live_stats()
-                    self.send_and_read("CLR")
-                    time.sleep(0.3)
-                    self.send_and_read("RESET|2")
-                    time.sleep(0.3)
-                    self.send_and_read("START")
-                    self.do_printing_loop(items_to_reprint)
-                    return
-            return messagebox.showwarning("Peringatan", "Semua data telah selesai dicetak & diinspeksi atau merupakan duplikat.")
+            po_txt = getattr(self, 'selected_po', '-')
+            batch_txt = getattr(self, 'selected_batch', '-')
+            return messagebox.showinfo(
+                tr("no_ready_coupons_title"),
+                tr("no_ready_coupons_body", po=po_txt, batch=batch_txt),
+                parent=self.root
+            )
 
-        dup_count = len(all_items) - len(items_to_print)
-        confirm_msg = f"Mulai cetak {len(items_to_print)} data?"
-        if self.resumed_checkpoint:
-            confirm_msg = f"Lanjutkan cetak {len(items_to_print)} data tersisa?\n({self.current_judgments} data kardus sebelumnya telah tercatat selesai)"
-        elif dup_count > 0:
-            confirm_msg += f"\n({dup_count} data kupon duplikat otomatis dilewati/skip)"
+        po_txt = getattr(self, 'selected_po', '')
+        batch_txt = getattr(self, 'selected_batch', '')
+        if po_txt and batch_txt:
+            confirm_msg = f"Mulai cetak {len(items_to_print)} data pada PO: {po_txt} | Batch: {batch_txt}?"
+        else:
+            confirm_msg = f"Mulai cetak {len(items_to_print)} data?"
 
         if not self.is_simulation.get() and not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
             if messagebox.askyesno("Scanner Terputus", "Scanner Keyence belum terhubung!\nHubungkan kedua scanner sekarang?"):
@@ -3091,28 +3606,20 @@ class OmegaBatchApp:
 
         self.waiting_queue.clear()
         self.ng_boxes_waiting_reject.clear()
+        self.ng_list.clear()
         
-        if not self.resumed_checkpoint:
-            self.ng_list.clear()
-            # Hitung data yang sebelumnya sudah di-judge agar counter progres akurat dan tidak desync
-            already_ok_items = [it for it in all_items if 'ok' in self.tree.item(it, 'tags')]
-            already_ng_items = [it for it in all_items if 'ng' in self.tree.item(it, 'tags')]
-            # Hanya bersihkan history_records jika memulai batch benar-benar dari awal (belum ada yang OK/NG)
-            if not already_ok_items and not already_ng_items:
-                self.history_records.clear()
-                self.batch_start_time = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            self.print_cycle = 1         
-            self.count_ok = len(already_ok_items)
-            self.count_ng = len(already_ng_items)
-            self.current_judgments = len(already_ok_items) + len(already_ng_items)
-            for item in items_to_print:
-                self.tree.item(item, tags=())
-        else:
-            # Bangun ulang ng_list dari sesi sebelumnya agar box NG lama tetap bisa di-reprint (K2)
-            self.ng_list = [it for it in all_items if 'ng' in self.tree.item(it, 'tags')]
-            if self.ng_list:
-                self.log_msg(f"[CHECKPOINT] {len(self.ng_list)} kardus NG dari sesi sebelumnya dimasukkan kembali ke antrean reprint.")
-            self.log_msg(f"-> Melanjutkan batch: {self.current_judgments} riwayat kardus sebelumnya dipertahankan.")
+        # Hitung data yang sebelumnya sudah di-judge agar counter progres akurat
+        already_ok_items = [it for it in all_items if 'ok' in self.tree.item(it, 'tags')]
+        already_ng_items = [it for it in all_items if 'ng' in self.tree.item(it, 'tags')]
+        if not already_ok_items and not already_ng_items:
+            self.history_records.clear()
+            self.batch_start_time = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        self.print_cycle = 1         
+        self.count_ok = len(already_ok_items)
+        self.count_ng = len(already_ng_items)
+        self.current_judgments = len(already_ok_items) + len(already_ng_items)
+        for item in items_to_print:
+            self.tree.item(item, tags=())
 
         self.expected_total_judgments = getattr(self, 'total_valid_print_data', len(all_items))
         self.is_printing = True
@@ -3121,9 +3628,6 @@ class OmegaBatchApp:
         self.consecutive_ng_count = 0
         self.cascade_warning_active = False
 
-        # Inisialisasi / perbarui checkpoint lokal (Solusi 5)
-        self.save_current_checkpoint()
-        
         # Update status tombol UI & Indikator Sistem
         if hasattr(self, 'btn_batch_print'): self.btn_batch_print.config(state="disabled")
         if hasattr(self, 'btn_stop_print'): self.btn_stop_print.config(state="normal")
@@ -3131,12 +3635,7 @@ class OmegaBatchApp:
         self.set_system_status("RUNNING")
         self._sync_conveyor_permissive()
 
-        if self.resumed_checkpoint:
-            self.log_msg(f"=== MELANJUTKAN BATCH PRINTING ({len(items_to_print)} DATA TERSISA DARI TOTAL {self.expected_total_judgments}) ===")
-        else:
-            self.log_msg(f"=== MEMULAI BATCH PRINTING ({len(items_to_print)} DATA) ===")
-            if dup_count > 0:
-                self.log_msg(f"-> INFO: {dup_count} data duplikat tidak dikirim ke printer.")
+        self.log_msg(f"=== MEMULAI BATCH PRINTING ({len(items_to_print)} DATA) ===")
         
         # Jalankan loop cetak di Background Thread agar GUI tetap mulus dan responsif
         threading.Thread(target=self._worker_batch_print, args=(list(items_to_print),), daemon=True).start()
@@ -3187,11 +3686,18 @@ class OmegaBatchApp:
                 pass
 
     def stop_batch_print(self, skip_confirm=False):
-        """Meminta penghentian proses cetak batch oleh operator dan sinkronisasi antrean (v4.0)"""
+        """Meminta penghentian proses cetak batch oleh operator dan penutupan batch (Option A ver5.0)"""
         if getattr(self, 'is_printing', False):
-            msg = tr("stop_confirm_running_msg")
+            unprinted_items = [
+                it for it in self.tree.get_children() 
+                if 'ok' not in self.tree.item(it, 'tags') 
+                and 'ng' not in self.tree.item(it, 'tags') 
+                and 'duplicate' not in self.tree.item(it, 'tags') 
+                and 'unused' not in self.tree.item(it, 'tags')
+            ]
+            msg = tr("confirm_stop_batch_body", count=len(unprinted_items))
             if not skip_confirm:
-                ans = messagebox.askyesno(tr("stop_confirm_title"), msg, parent=self.root)
+                ans = messagebox.askyesno(tr("confirm_stop_batch_title"), msg, parent=self.root)
                 if not ans:
                     return
 
@@ -3201,42 +3707,44 @@ class OmegaBatchApp:
             self._cancel_dual_scan_timer()
             self.current_box_scans = {"side1": None, "side2": None}
             self.ng_boxes_waiting_reject.clear()
-            self.log_msg("-> [STOP] Operator menghentikan proses cetak batch.")
-            self.save_current_checkpoint()
+            self.log_msg("-> [STOP] Operator menghentikan dan menutup batch produksi.")
             self.set_system_status("STOPPED")
             self._sync_pause_button_ui()
             self._sync_conveyor_permissive()
 
-            # 1. Reset antrean GUI secara instan di main thread: kembalikan semua item belum ter-judge ke Siap Cetak
-            unprinted_coupons = []
-            for it in self.tree.get_children():
-                tags = self.tree.item(it, 'tags')
-                if 'ok' not in tags and 'ng' not in tags and 'duplicate' not in tags:
-                    try:
-                        self.tree.item(it, tags=())
-                        st_txt = tr("st_ready_print")
-                        self.tree.set(it, "status", st_txt)
-                        if it in self.table_items_data:
-                            self.table_items_data[it]['status'] = st_txt
-                            self.table_items_data[it]['status_key'] = "st_ready_print"
-                            self.table_items_data[it]['status_args'] = {}
-                            qr_val = self.table_items_data[it].get('qr', '')
-                            if qr_val:
-                                unprinted_coupons.append(qr_val)
-                    except Exception:
-                        pass
-            self.waiting_queue.clear()
-            self.update_queue_ui()
-            self.log_msg("-> Antrean hardware printer dibersihkan dan data belum ter-scan dikembalikan ke Siap Cetak.")
+            # 1. Update kupon yang belum dicetak menjadi UNUSED di master queue dan GUI
+            po_cur = getattr(self, 'selected_po', '')
+            batch_cur = getattr(self, 'selected_batch', '')
+            if po_cur and batch_cur:
+                try:
+                    self.data_manager.mark_batch_unused(po_cur, batch_cur)
+                except Exception as e:
+                    print(f"Error marking batch unused in master queue: {e}")
 
-            # Hapus kupon yang belum tercetak/terinspeksi dari database duplikat
+            for it in unprinted_items:
+                try:
+                    self.tree.item(it, tags=('unused',))
+                    st_unused_txt = tr("st_unused")
+                    self.tree.set(it, "status", st_unused_txt)
+                    if it in self.table_items_data:
+                        self.table_items_data[it]['status'] = st_unused_txt
+                        self.table_items_data[it]['status_key'] = "st_unused"
+                        self.table_items_data[it]['status_args'] = {}
+                except Exception:
+                    pass
+
+            unprinted_coupons = [self.table_items_data[it].get('qr', '') for it in unprinted_items if it in self.table_items_data]
             if unprinted_coupons:
                 try:
                     self.data_manager.remove_unprinted_coupons(unprinted_coupons)
                 except Exception as e:
                     print(f"Error removing unprinted coupons on STOP: {e}")
 
-            # 2. Kirim sinyal STOP -> CLR -> RESET|2 ke printer di background thread (Pola ver3.0 tanpa dummy STANDBY)
+            self.waiting_queue.clear()
+            self.update_queue_ui()
+            self.log_msg(f"-> [STOP] Batch ditutup. {len(unprinted_items)} kupon ditandai sebagai UNUSED.")
+
+            # 2. Kirim sinyal STOP -> CLR -> RESET|2 ke printer di background thread
             def _do_stop_and_purge():
                 try:
                     self.send_and_read("STOP")
@@ -3249,6 +3757,10 @@ class OmegaBatchApp:
                     self.log_msg(f"-> [PRINTER WARNING] Gagal purge buffer printer: {e}")
             threading.Thread(target=_do_stop_and_purge, daemon=True).start()
 
+            # 3. Simpan laporan riwayat batch dengan jumlah UNUSED
+            self.generate_history_excel(total_unused=len(unprinted_items))
+            self._restore_print_buttons()
+
         else:
             # Posisi READY (Belum mulai cetak / tidak sedang cetak)
             has_data = bool(self.tree.get_children() or getattr(self, 'df', None) is not None)
@@ -3260,10 +3772,12 @@ class OmegaBatchApp:
                     if not ans:
                         return
 
-                # Bersihkan tabel & data yang sudah dimuat agar operator siap load file baru
+                # Bersihkan tabel & data yang sudah dimuat agar operator siap load baru
                 self.cancel_warmup_lock()
                 self.df = None
                 self.current_filename = ""
+                self.selected_po = ""
+                self.selected_batch = ""
                 self.total_load_data = 0
                 self.stat_total.set("0")
                 self.table_items_data.clear()
@@ -3300,17 +3814,8 @@ class OmegaBatchApp:
         """Looping pencetakan batch di background thread dengan Flow Control (Backpressure) & Auto-Recovery"""
         try:
             self.batch_completed = False
-            if self.print_cycle > 1:
-                # Saat Reprint Cycle, target scan hanya sejumlah kardus yang di-reprint pada cycle ini
-                self.expected_total_judgments = len(items_to_print)
-                self.current_judgments = 0
-            elif getattr(self, 'resumed_checkpoint', None):
-                # Saat Resume Checkpoint Cycle 1, target scan adalah total valid print data
-                self.expected_total_judgments = getattr(self, 'total_valid_print_data', len(items_to_print))
-            else:
-                # Cycle 1 Baru
-                self.expected_total_judgments = getattr(self, 'total_valid_print_data', len(items_to_print))
-                self.current_judgments = 0
+            self.expected_total_judgments = getattr(self, 'total_valid_print_data', len(items_to_print))
+            self.current_judgments = self.count_ok + self.count_ng
 
             # Eksekusi pemanasan / start mesin dengan jeda aman antar-perintah
             self.send_and_read("CLR")
@@ -4110,72 +4615,52 @@ class OmegaBatchApp:
 
     def check_completion(self):
         if self.batch_completed and len(self.waiting_queue) == 0:
-            if len(self.ng_list) > 0:
-                ans = messagebox.askyesno("Reprint NG", f"Terdapat {len(self.ng_list)} NG (Reject).\nKlik YES untuk REPRINT.", parent=self.root)
-                if ans:
-                    self.print_cycle += 1 
-                    self.log_msg(f"=== MEMULAI RE-PRINT CYCLE {self.print_cycle} ===")
-                    
-                    items_to_reprint = list(self.ng_list)
-                    self.ng_list.clear()
-                    # Reset counter NG aktif & sesuaikan target progres dengan jumlah kardus yang di-reprint
-                    self.count_ng = 0
-                    self.expected_total_judgments = len(items_to_reprint)
-                    self.current_judgments = 0
-                    self.update_live_stats()
-                    
-                    # --- EKSEKUSI REPRINT KILAT ---
-                    self.send_and_read("CLR")
-                    self.send_and_read("RESET|2")
-                    # ------------------------------
-                    
-                    self.do_printing_loop(items_to_reprint)
-                else:
-                    self.log_msg("Proses Re-print dibatalkan.")
-                    self.generate_history_excel() 
-            else:
-                self.log_msg("=== BATCH SELESAI 100% SUKSES ===")
-                messagebox.showinfo("Sukses", "Semua data telah dicetak dan QC OK.", parent=self.root)
-                self.generate_history_excel() 
+            self.log_msg("=== BATCH PRODUKSI SELESAI ===")
+            self.generate_history_excel(total_unused=0)
 
     # ==========================================
     # 7. EXPORT EXCEL HISTORY & SMART FOLDER
     # ==========================================
-    def generate_history_excel(self):
-        if not self.history_records: return
+    def generate_history_excel(self, total_unused=0):
+        if not self.history_records and total_unused == 0: return
         self.log_msg("Menyusun file Report Print History (Excel) di background thread (S2)...")
         
         target_total = getattr(self, 'total_valid_print_data', self.total_load_data)
-        current_fn = self.current_filename
-        cycle = self.print_cycle
+        current_fn = getattr(self, 'current_filename', '')
+        cycle = getattr(self, 'print_cycle', 1)
         records = list(self.history_records)
-        start_time = self.batch_start_time
+        start_time = getattr(self, 'batch_start_time', datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+        po_cur = getattr(self, 'selected_po', '')
+        batch_cur = getattr(self, 'selected_batch', '')
 
         def _worker_save():
             success, msg_or_path = self.data_manager.save_history_excel(
-                current_fn, target_total, cycle, records, start_time
+                current_fn, target_total, cycle, records, start_time,
+                po=po_cur, batch=batch_cur, total_unused=total_unused
             )
             def _on_done():
                 if success:
                     self.log_msg(f"History tersimpan di: {msg_or_path}")
                     self.load_history_table()
 
-                    # Reset status checkpoint aktif karena batch berhasil dituntaskan (Solusi 5)
+                    # Reset status checkpoint aktif karena batch berhasil dituntaskan
                     self.resumed_checkpoint = None
                     self.checkpoint_judged_map = {}
-                    self.data_manager.clear_batch_checkpoint()
 
                     # Kirim ringkasan produksi batch ke Sistem Utama via REST API (v2.0)
                     if getattr(self, 'api_auto_sync_batch', None) and self.api_auto_sync_batch.get() and hasattr(self, 'api_manager'):
                         batch_summary = {
                             "work_order_id": getattr(self, 'current_work_order_id', getattr(self, 'current_filename', '')),
                             "source_filename": current_fn,
+                            "po": po_cur,
+                            "batch": batch_cur,
                             "batch_start_time": start_time,
                             "batch_end_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                             "total_target": target_total,
                             "total_judged": getattr(self, 'current_judgments', len(records)),
                             "total_ok": self.count_ok,
                             "total_ng": self.count_ng,
+                            "total_unused": total_unused,
                             "ng_rate_pct": round((self.count_ng / max(1, (self.count_ok + self.count_ng))) * 100, 2),
                             "operator": self.current_user.get("username", "Admin") if hasattr(self, 'current_user') and self.current_user else "Admin",
                             "records_count": len(records)
@@ -4211,36 +4696,29 @@ class OmegaBatchApp:
                         self.send_and_read("RESET|2")
                     threading.Thread(target=_printer_cleanup, daemon=True).start()
 
-                    messagebox.showinfo("Report Tersimpan", "History telah disimpan di tab Print History.", parent=self.root)
+                    po_disp = po_cur if po_cur else "-"
+                    batch_disp = batch_cur if batch_cur else "-"
+                    info_msg = tr("msg_batch_completed_body", po=po_disp, batch=batch_disp, ok=self.count_ok, ng=self.count_ng, path=msg_or_path)
+                    if total_unused > 0:
+                        info_msg += f"\nTotal UNUSED: {total_unused}"
+                    messagebox.showinfo(tr("msg_batch_completed_title"), info_msg, parent=self.root)
+
+                    # Refresh master queue dan selektor
+                    if hasattr(self, 'refresh_upload_table'):
+                        self.refresh_upload_table()
+                    self.populate_po_batch_selectors()
                 else:
                     self.log_msg(f"ERROR Export Excel: {msg_or_path}")
-            self.root.after(0, _on_done)
+            try:
+                self.root.after(0, _on_done)
+            except Exception:
+                pass
 
         threading.Thread(target=_worker_save, daemon=True).start()
 
     def save_current_checkpoint(self):
-        """Menyimpan progres batch saat ini ke storage lokal secara incremental (Solusi 5)"""
-        if not getattr(self, 'current_filename', None):
-            return
-        try:
-            target_total = getattr(self, 'total_valid_print_data', self.total_load_data)
-            cp_data = {
-                "source_filename": self.current_filename,
-                "batch_start_time": self.batch_start_time,
-                "print_cycle": self.print_cycle,
-                "total_load_data": self.total_load_data,
-                "total_valid_print_data": target_total,
-                "current_judgments": self.current_judgments,
-                "stat_ok": self.count_ok,
-                "stat_ng": self.count_ng,
-                "judged_indices": self.checkpoint_judged_map,
-                "history_records": list(self.history_records),
-                "is_active": True,
-                "last_updated": datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            }
-            self.data_manager.save_batch_checkpoint(cp_data)
-        except Exception as e:
-            print(f"Error saving checkpoint: {e}")
+        """Fitur checkpoint dinonaktifkan pada ver5.0"""
+        return True
 
     def schedule_box_rejection(self, box_no):
         """Memicu penolakan kardus NG (DO 0) langsung setelah judgement (tanpa interlock sensor DI 1)"""
@@ -4560,7 +5038,10 @@ class OmegaBatchApp:
                 else:
                     self.log_msg(msg)
                     messagebox.showerror("Modbus Error", msg, parent=self.root)
-            self.root.after(0, _on_done)
+            try:
+                self.root.after(0, _on_done)
+            except Exception:
+                pass
         threading.Thread(target=_worker_mb, daemon=True).start()
             
     def test_modbus_rtu(self):
@@ -4581,7 +5062,10 @@ class OmegaBatchApp:
                 else:
                     self.log_msg(msg)
                     messagebox.showerror("RTU Error", msg, parent=self.root)
-            self.root.after(0, _on_done)
+            try:
+                self.root.after(0, _on_done)
+            except Exception:
+                pass
         threading.Thread(target=_worker_rtu, daemon=True).start()
                
 #------------------- modbus DI DO & INTERLOCK
@@ -5102,7 +5586,10 @@ class OmegaBatchApp:
                         parent=self.root
                     )
                 self.update_hardware_indicators()
-            self.root.after(0, _on_done)
+            try:
+                self.root.after(0, _on_done)
+            except Exception:
+                pass
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -5782,6 +6269,7 @@ class OmegaBatchApp:
 
             # Sidebar Navigation & Hardware Status
             nav_keys = {
+                "upload": "nav_upload",
                 "main": "nav_main",
                 "history": "nav_history",
                 "conn": "nav_conn",
@@ -5804,7 +6292,32 @@ class OmegaBatchApp:
             self.set_system_status(getattr(self, 'active_sys_status', 'READY'))
             self.update_hardware_indicators()
 
-            # Tab 1: Main Production
+            # Tab Upload File
+            if hasattr(self, 'lbl_upload_hdr'): self.lbl_upload_hdr.config(text=tr("lbl_upload_title"))
+            if hasattr(self, 'btn_upload_files'): self.btn_upload_files.config(text=tr("btn_select_files"))
+            if hasattr(self, 'btn_upload_folder'): self.btn_upload_folder.config(text=tr("btn_choose_folder"))
+            if hasattr(self, 'btn_upload_template'): self.btn_upload_template.config(text=tr("btn_download_template"))
+            if hasattr(self, 'btn_clear_queue'): self.btn_clear_queue.config(text=tr("btn_clear_master"))
+            if hasattr(self, 'lbl_flt_po'): self.lbl_flt_po.config(text=tr("lbl_filter_po"))
+            if hasattr(self, 'lbl_flt_batch'): self.lbl_flt_batch.config(text=tr("lbl_filter_batch"))
+            if hasattr(self, 'lbl_flt_status'): self.lbl_flt_status.config(text=tr("lbl_filter_status"))
+            if hasattr(self, 'tree_master'):
+                self.tree_master.heading("id", text=tr("col_upload_id"))
+                self.tree_master.heading("time", text=tr("col_upload_time"))
+                self.tree_master.heading("file", text=tr("col_upload_file"))
+                self.tree_master.heading("sku", text=tr("col_upload_sku"))
+                self.tree_master.heading("coupon", text=tr("col_upload_coupon"))
+                self.tree_master.heading("matl", text=tr("col_upload_mat"))
+                self.tree_master.heading("po", text=tr("col_upload_po"))
+                self.tree_master.heading("batch", text=tr("col_upload_batch"))
+                self.tree_master.heading("status", text=tr("col_upload_status"))
+
+            # Tab 1: Main Production / Cetak QR
+            if hasattr(self, 'lbl_po_selector'): self.lbl_po_selector.config(text=tr("lbl_po_selector"))
+            if hasattr(self, 'lbl_batch_selector'): self.lbl_batch_selector.config(text=tr("lbl_batch_selector"))
+            if hasattr(self, 'btn_filter_all'): self.btn_filter_all.config(text=tr("btn_filter_all"))
+            if hasattr(self, 'btn_filter_ok'): self.btn_filter_ok.config(text=tr("btn_filter_ok"))
+            if hasattr(self, 'btn_filter_ng'): self.btn_filter_ng.config(text=tr("btn_filter_ng"))
             if hasattr(self, 'lbl_data_source'): self.lbl_data_source.config(text=tr("lbl_data_source"))
             if hasattr(self, 'btn_load'): self.btn_load.config(text=tr("btn_select_file"))
             if hasattr(self, 'btn_api'): self.btn_api.config(text=tr("btn_fetch_api"))

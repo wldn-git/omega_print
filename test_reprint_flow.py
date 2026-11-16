@@ -3,6 +3,7 @@ import os
 import unittest
 import tkinter as tk
 from unittest.mock import patch, MagicMock
+from i18n import tr
 from main import OmegaBatchApp
 
 class TestReprintFlow(unittest.TestCase):
@@ -38,23 +39,24 @@ class TestReprintFlow(unittest.TestCase):
         self.app.waiting_queue.clear()
         self.app.ng_list.clear()
 
-    def test_01_reprint_prompt_when_only_ng_remains(self):
-        """Verifikasi jika hanya tersisa item NG, START BATCH PRINT menawarkan Reprint NG"""
+    def test_01_no_reprint_prompt_when_only_ng_remains(self):
+        """Verifikasi bahwa di ver5.0 fitur Reprint dihilangkan: tidak ada popup tawaran reprint jika hanya tersisa NG"""
         # Masukkan 1 item OK dan 2 item NG
         it_ok = self.app.tree.insert("", "end", values=("1", "SKU1", "QR1", "MAT1", "QC OK"), tags=('ok',))
         it_ng1 = self.app.tree.insert("", "end", values=("2", "SKU2", "QR2", "MAT2", "QC NG"), tags=('ng',))
         it_ng2 = self.app.tree.insert("", "end", values=("3", "SKU3", "QR3", "MAT3", "QC NG"), tags=('ng',))
         self.app.is_simulation.set(True)
 
-        with patch('main.messagebox.askyesno', return_value=True) as mock_yesno, \
-             patch.object(self.app, 'do_printing_loop') as mock_loop:
+        with patch('main.messagebox.askyesno') as mock_yesno, \
+             patch('main.messagebox.showinfo') as mock_info:
             self.app.run_batch_print()
-            mock_yesno.assert_called()
-            mock_loop.assert_called_with([it_ng1, it_ng2])
-            self.assertEqual(self.app.print_cycle, 2)
+            # Tidak boleh ada askyesno tawaran reprint!
+            mock_yesno.assert_not_called()
+            # Tampil info bahwa tidak ada kupon ready yang tersisa
+            mock_info.assert_called_once()
 
     def test_02_already_judged_items_counted_in_progres(self):
-        """Verifikasi data yang sudah OK dihitung di progres agar tidak desync 2/3 (Left: 1)"""
+        """Verifikasi data yang sudah OK dihitung di progres agar tidak desync"""
         it_ok = self.app.tree.insert("", "end", values=("1", "SKU1", "QR1", "MAT1", "QC OK"), tags=('ok',))
         it_new1 = self.app.tree.insert("", "end", values=("2", "SKU2", "QR2", "MAT2", "Siap Cetak"), tags=())
         it_new2 = self.app.tree.insert("", "end", values=("3", "SKU3", "QR3", "MAT3", "Siap Cetak"), tags=())
@@ -68,6 +70,60 @@ class TestReprintFlow(unittest.TestCase):
             self.assertEqual(self.app.current_judgments, 1) # Start dari 1
             self.assertEqual(self.app.expected_total_judgments, 3)
 
+    def test_03_data_manager_master_queue_and_cleaning(self):
+        """Verifikasi DataManager upload, deduplikasi, dan pembersihan master queue"""
+        test_file = os.path.join(self.app.data_manager.data_dir, "test_unit_template.xlsx")
+        self.app.data_manager.generate_excel_template(test_file)
+        self.assertTrue(os.path.exists(test_file))
+
+        try:
+            # Upload pertama: harus berhasil 2 item sah
+            self.app.data_manager.clear_master_items()
+            res1 = self.app.data_manager.upload_and_clean_files([test_file])
+            self.assertEqual(res1["total_loaded"], 2)
+            self.assertEqual(res1["valid_count"], 2)
+            self.assertEqual(res1["invalid_count"], 0)
+
+            # Upload kedua: kupon yang sama harus ditolak sebagai duplikat master queue
+            res2 = self.app.data_manager.upload_and_clean_files([test_file])
+            self.assertEqual(res2["total_loaded"], 2)
+            self.assertEqual(res2["valid_count"], 0)
+            self.assertEqual(res2["invalid_count"], 2)
+            self.assertIn("antrean master", res2["rejected_rows"][0]["Reason"])
+
+            # Verifikasi query master queue
+            pos = self.app.data_manager.get_available_pos()
+            self.assertIn("1100001141", pos)
+            batches = self.app.data_manager.get_available_batches(po="1100001141")
+            self.assertIn("21272301", batches)
+        finally:
+            self.app.data_manager.clear_master_items()
+            if os.path.exists(test_file):
+                os.remove(test_file)
+
+    def test_04_quick_table_filter_semua_ok_ng(self):
+        """Verifikasi tombol filter cepat [SEMUA] [OK] [NG] menyaring baris tabel secara akurat"""
+        self.app.raw_master_batch_data = [
+            {"SKU": "SKU1", "Coupon": "C1", "Material": "M1", "Status": "OK", "Reader1": "C1", "Reader2": "C1"},
+            {"SKU": "SKU2", "Coupon": "C2", "Material": "M2", "Status": "NG", "Reader1": "C2", "Reader2": "FAIL"},
+            {"SKU": "SKU3", "Coupon": "C3", "Material": "M3", "Status": "READY", "Reader1": "", "Reader2": ""}
+        ]
+
+        # 1. Filter SEMUA
+        self.app.set_table_filter("SEMUA")
+        self.assertEqual(len(self.app.tree.get_children()), 3)
+
+        # 2. Filter OK
+        self.app.set_table_filter("OK")
+        ok_items = self.app.tree.get_children()
+        self.assertEqual(len(ok_items), 1)
+        self.assertEqual(self.app.tree.set(ok_items[0], "status"), tr("st_qc_ok"))
+
+        # 3. Filter NG
+        self.app.set_table_filter("NG")
+        ng_items = self.app.tree.get_children()
+        self.assertEqual(len(ng_items), 1)
+        self.assertEqual(self.app.tree.set(ng_items[0], "status"), tr("st_qc_ng"))
+
 if __name__ == "__main__":
     unittest.main()
-
