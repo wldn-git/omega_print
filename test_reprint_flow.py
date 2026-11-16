@@ -38,6 +38,9 @@ class TestReprintFlow(unittest.TestCase):
             self.app.tree.delete(item)
         self.app.waiting_queue.clear()
         self.app.ng_list.clear()
+        self.app._warmup_remaining = 0
+        if hasattr(self.app, 'cancel_warmup_lock'):
+            self.app.cancel_warmup_lock()
 
     def test_01_no_reprint_prompt_when_only_ng_remains(self):
         """Verifikasi bahwa di ver5.0 fitur Reprint dihilangkan: tidak ada popup tawaran reprint jika hanya tersisa NG"""
@@ -124,6 +127,62 @@ class TestReprintFlow(unittest.TestCase):
         ng_items = self.app.tree.get_children()
         self.assertEqual(len(ng_items), 1)
         self.assertEqual(self.app.tree.set(ng_items[0], "status"), tr("st_qc_ng"))
+
+    def test_05_dynamic_retention_days_deduplication(self):
+        """Verifikasi bahwa deduplikasi histori cetak mengikuti hari retensi fleksibel sesuai pilihan user di app"""
+        import pandas as pd
+        import datetime
+
+        # Buat file Excel uji dengan 1 kupon
+        test_file = os.path.join(self.app.data_manager.data_dir, "test_retention_dyn.xlsx")
+        df_test = pd.DataFrame([{
+            "ProductSKU": "SKU_RET",
+            "CouponCode": "RET_TEST_COUPON_999",
+            "MaterialCode": "MAT_RET",
+            "PO": "PO_RET_1",
+            "Batch": "BATCH_RET_1"
+        }])
+        df_test.to_excel(test_file, index=False)
+
+        # Catat kupon ke index histori dengan timestamp 45 hari yang lalu
+        ts_45d_ago = (datetime.datetime.now() - datetime.timedelta(days=45)).strftime('%Y-%m-%d %H:%M:%S')
+        idx_file = self.app.data_manager.coupon_index_file
+        os.makedirs(os.path.dirname(idx_file), exist_ok=True)
+        row_hist = pd.DataFrame([{
+            'Coupon': 'RET_TEST_COUPON_999',
+            'Timestamp': ts_45d_ago,
+            'Status': 'OK',
+            'Source_File': 'old_file.xlsx',
+            'Report_File': 'old_report.xlsx'
+        }])
+        is_empty = not os.path.exists(idx_file) or os.stat(idx_file).st_size == 0
+        row_hist.to_csv(idx_file, mode='a', header=is_empty, index=False)
+
+        try:
+            self.app.data_manager.clear_master_items()
+
+            # Kasus 1: User memilih retensi 30 hari -> Kupon 45 hari lalu TIDAK boleh dianggap duplikat (Lolos)
+            res_30 = self.app.data_manager.upload_and_clean_files([test_file], retention_days=30)
+            self.assertEqual(res_30["valid_count"], 1)
+            self.assertEqual(res_30["invalid_count"], 0)
+
+            # Bersihkan master queue untuk pengujian kedua
+            self.app.data_manager.clear_master_items()
+
+            # Kasus 2: User memilih retensi 365 hari -> Kupon 45 hari lalu HARUS terdeteksi sebagai DUPLIKAT (Ditolak)
+            res_365 = self.app.data_manager.upload_and_clean_files([test_file], retention_days=365)
+            self.assertEqual(res_365["valid_count"], 0)
+            self.assertEqual(res_365["invalid_count"], 1)
+            self.assertIn("365 hari terakhir", res_365["rejected_rows"][0]["Reason"])
+        finally:
+            self.app.data_manager.clear_master_items()
+            if os.path.exists(test_file):
+                os.remove(test_file)
+            self.app.data_manager.remove_unprinted_coupons(['RET_TEST_COUPON_999'])
+
+    def test_06_no_shortcut_button_on_print_tab(self):
+        """Verifikasi bahwa tombol shortcut ke upload di Tab Print QR telah dihilangkan sesuai permintaan user"""
+        self.assertFalse(hasattr(self.app, 'btn_go_upload'), "Tombol btn_go_upload tidak boleh ada di Tab Print QR")
 
 if __name__ == "__main__":
     unittest.main()

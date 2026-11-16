@@ -1338,6 +1338,15 @@ class OmegaBatchApp:
         )
         self.btn_clear_queue.pack(side=tk.RIGHT)
 
+        self.lbl_retention_badge = tk.Label(
+            f_actions,
+            text=f"Retensi Duplikat: {self.data_manager.get_history_retention_days()} Hari",
+            font=("Segoe UI", 8, "bold"), fg="#1e40af", bg="#eff6ff",
+            relief="flat", bd=0, highlightthickness=1, highlightbackground="#bfdbfe",
+            padx=8, pady=4
+        )
+        self.lbl_retention_badge.pack(side=tk.RIGHT, padx=(0, 8))
+
         # 2. Filter & Counter Bar
         f_filter = tk.Frame(self.tab_upload, bg="#ffffff", relief="flat", bd=0,
                             highlightthickness=1, highlightbackground="#cbd5e1", padx=12, pady=8)
@@ -1492,6 +1501,10 @@ class OmegaBatchApp:
             self.lbl_upload_stat_chip.config(
                 text=f"Total: {total_cnt} | READY: {ready_cnt} | OK: {ok_cnt} | NG: {ng_cnt} | UNUSED: {unused_cnt}"
             )
+        if hasattr(self, 'lbl_retention_badge'):
+            rd = self.data_manager.get_history_retention_days()
+            txt = f"Duplicate Retention: {rd} Days" if i18n.get_lang() == "en" else f"Retensi Duplikat: {rd} Hari"
+            self.lbl_retention_badge.config(text=txt)
         if refresh_combos:
             self.populate_upload_filter_combos()
             self.populate_po_batch_selectors()
@@ -1580,7 +1593,11 @@ class OmegaBatchApp:
                  fg="#0f172a", bg="#f8fafc").pack(anchor="w", pady=(0, 4))
         
         files_count = summary.get("files_processed", 1)
-        sub_text = f"Hasil pemeriksaan dari {files_count} berkas yang dimuat:"
+        ret_days = summary.get("retention_days", self.data_manager.get_history_retention_days())
+        if i18n.get_lang() == "en":
+            sub_text = f"Inspection results from {files_count} file(s) loaded (Duplicate History Filter: {ret_days} Days):"
+        else:
+            sub_text = f"Hasil pemeriksaan dari {files_count} berkas yang dimuat (Filter Duplikat Riwayat: {ret_days} Hari):"
         tk.Label(container, text=sub_text, font=("Segoe UI", 9), fg="#64748b", bg="#f8fafc").pack(anchor="w", pady=(0, 12))
 
         # 3 KPI Cards: DIMUAT, SAH, TIDAK SAH
@@ -1874,12 +1891,6 @@ class OmegaBatchApp:
 
         self.btn_refresh_po_batch = ttk.Button(f_po_batch, text="↻", width=3, command=self.populate_po_batch_selectors)
         self.btn_refresh_po_batch.pack(side=tk.LEFT, padx=(0, 6))
-
-        self.btn_go_upload = ttk.Button(
-            f_po_batch, text=tr("btn_nav_upload_shortcut"), style="Toolbar.TButton",
-            cursor="hand2", command=lambda: self.switch_nav("upload")
-        )
-        self.btn_go_upload.pack(side=tk.LEFT, padx=(0, 6))
 
         self.lbl_batch_info_chip = tk.Label(
             f_po_batch, text=self._format_chip_text(tr("lbl_no_file")), font=("Segoe UI", 8, "bold"),
@@ -6306,6 +6317,10 @@ class OmegaBatchApp:
             if hasattr(self, 'btn_upload_folder'): self.btn_upload_folder.config(text=tr("btn_choose_folder"))
             if hasattr(self, 'btn_upload_template'): self.btn_upload_template.config(text=tr("btn_download_template"))
             if hasattr(self, 'btn_clear_queue'): self.btn_clear_queue.config(text=tr("btn_clear_master"))
+            if hasattr(self, 'lbl_retention_badge'):
+                rd = self.data_manager.get_history_retention_days()
+                txt = f"Duplicate Retention: {rd} Days" if i18n.get_lang() == "en" else f"Retensi Duplikat: {rd} Hari"
+                self.lbl_retention_badge.config(text=txt)
             if hasattr(self, 'lbl_flt_po'): self.lbl_flt_po.config(text=tr("lbl_filter_po"))
             if hasattr(self, 'lbl_flt_batch'): self.lbl_flt_batch.config(text=tr("lbl_filter_batch"))
             if hasattr(self, 'lbl_flt_status'): self.lbl_flt_status.config(text=tr("lbl_filter_status"))
@@ -6323,7 +6338,6 @@ class OmegaBatchApp:
             # Tab 1: Main Production / Cetak QR
             if hasattr(self, 'lbl_po_selector'): self.lbl_po_selector.config(text=tr("lbl_po_selector"))
             if hasattr(self, 'lbl_batch_selector'): self.lbl_batch_selector.config(text=tr("lbl_batch_selector"))
-            if hasattr(self, 'btn_go_upload'): self.btn_go_upload.config(text=tr("btn_nav_upload_shortcut"))
             if hasattr(self, 'btn_filter_all'): self.btn_filter_all.config(text=tr("btn_filter_all"))
             if hasattr(self, 'btn_filter_ok'): self.btn_filter_ok.config(text=tr("btn_filter_ok"))
             if hasattr(self, 'btn_filter_ng'): self.btn_filter_ng.config(text=tr("btn_filter_ng"))
@@ -6613,6 +6627,9 @@ class OmegaBatchApp:
         if ok:
             messagebox.showinfo("Pengaturan Disimpan", f"Masa simpan riwayat produksi berhasil diatur ke {days} hari.\nPengecekan duplikasi kupon kardus kini menggunakan batas waktu {days} hari.", parent=self.root)
             self.log_msg(f"[MASTER] Masa simpan riwayat (retensi duplikasi) diatur ke: {days} hari.")
+            if hasattr(self, 'lbl_retention_badge'):
+                txt = f"Duplicate Retention: {days} Days" if i18n.get_lang() == "en" else f"Retensi Duplikat: {days} Hari"
+                self.lbl_retention_badge.config(text=txt)
             if self.df is not None:
                 self.update_table()
         else:

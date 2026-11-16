@@ -210,14 +210,14 @@ class DataManager:
             print(f"Error generating template: {e}")
             return False
 
-    def upload_and_clean_files(self, file_paths: list) -> dict:
+    def upload_and_clean_files(self, file_paths: list, retention_days: int = None) -> dict:
         """
         Membaca banyak file Excel/CSV, melakukan normalisasi kolom, validasi, dan cleaning:
         - Deteksi kolom SKU, CouponCode, MaterialCode, PO, Batch
         - Validasi kolom kosong
         - Deduplikasi dalam berkas (intra-file & antar file upload)
         - Deduplikasi terhadap antrean master (cross-file / master queue)
-        - Deduplikasi terhadap riwayat kupon yang sudah pernah dicetak (history)
+        - Deduplikasi terhadap riwayat kupon yang sudah pernah dicetak (fleksibel sesuai batas hari retensi user di app)
         Menyimpan baris sah ke master_queue.csv dan mengembalikan ringkasan serta baris tidak sah.
         """
         self.ensure_master_queue()
@@ -225,6 +225,14 @@ class DataManager:
 
         if isinstance(file_paths, str):
             file_paths = [file_paths]
+
+        if retention_days is None:
+            retention_days = self.get_history_retention_days()
+        else:
+            try:
+                retention_days = max(1, int(retention_days))
+            except (ValueError, TypeError):
+                retention_days = self.get_history_retention_days()
 
         # Ambil kupon yang sudah ada di master queue
         existing_master_coupons = set()
@@ -239,18 +247,9 @@ class DataManager:
         except Exception as ex:
             print(f"Error reading existing master queue: {ex}")
 
-        # Ambil kupon yang sudah pernah tercetak dari index riwayat
-        printed_coupons = set()
-        try:
-            if os.path.exists(self.coupon_index_file) and os.stat(self.coupon_index_file).st_size > 0:
-                cp_df = pd.read_csv(self.coupon_index_file, dtype=str, keep_default_na=False)
-                if not cp_df.empty and 'Coupon' in cp_df.columns:
-                    for c in cp_df['Coupon']:
-                        c_str = str(c).strip()
-                        if c_str:
-                            printed_coupons.add(c_str)
-        except Exception as ex:
-            print(f"Error reading coupon index: {ex}")
+        # Ambil kupon yang sudah pernah tercetak dari index riwayat produksi sesuai rentang retensi hari
+        printed_coupons_info = self.get_coupons_in_last_days(days=retention_days)
+        printed_coupons = set(printed_coupons_info.keys())
 
         seen_in_this_upload = set()
         valid_records = []
@@ -369,12 +368,19 @@ class DataManager:
                     })
                     continue
 
-                # 4. Validasi Kupon Sudah Pernah Dipakai (Riwayat Produksi)
+                # 4. Validasi Kupon Sudah Pernah Dipakai (Riwayat Produksi dalam rentang retensi hari)
                 if coupon_val in printed_coupons:
+                    past_info = printed_coupons_info.get(coupon_val, {})
+                    ts_date = past_info.get('timestamp', '')[:10] if isinstance(past_info, dict) else ''
+                    reason_msg = f"Kupon sudah pernah dipakai di riwayat produksi ({retention_days} hari terakhir"
+                    if ts_date:
+                        reason_msg += f" - tgl {ts_date})"
+                    else:
+                        reason_msg += ")"
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
                         "Material": mat_val, "PO": po_val, "Batch": batch_val,
-                        "Reason": "Kupon sudah pernah dipakai di riwayat produksi"
+                        "Reason": reason_msg
                     })
                     continue
 
@@ -410,7 +416,8 @@ class DataManager:
             "invalid_count": len(rejected_records),
             "rejected_rows": rejected_records,
             "valid_rows": valid_records,
-            "files_processed": len(file_paths)
+            "files_processed": len(file_paths),
+            "retention_days": retention_days
         }
 
     def export_rejected_rows_csv(self, rejected_rows: list, target_filepath: str) -> bool:
