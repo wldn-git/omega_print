@@ -256,15 +256,19 @@ class DataManager:
                 retention_days = self.get_history_retention_days()
 
         # Ambil kupon yang sudah ada di master queue
-        existing_master_coupons = set()
+        existing_master_coupons = {}
         try:
             if os.path.exists(self.master_queue_file) and os.stat(self.master_queue_file).st_size > 0:
                 mq_df = pd.read_csv(self.master_queue_file, dtype=str, keep_default_na=False)
                 if not mq_df.empty and 'Coupon' in mq_df.columns:
-                    for c in mq_df['Coupon']:
-                        c_str = str(c).strip()
-                        if c_str:
-                            existing_master_coupons.add(c_str)
+                    for _, r in mq_df.iterrows():
+                        c_str = str(r.get('Coupon', '')).strip()
+                        if c_str and c_str != 'nan':
+                            existing_master_coupons[c_str] = {
+                                "batch": str(r.get('Batch', '-')).strip(),
+                                "po": str(r.get('PO', '-')).strip(),
+                                "file": str(r.get('Source_File', '-')).strip(),
+                            }
         except Exception as ex:
             print(f"Error reading existing master queue: {ex}")
 
@@ -272,7 +276,7 @@ class DataManager:
         printed_coupons_info = self.get_coupons_in_last_days(days=retention_days)
         printed_coupons = set(printed_coupons_info.keys())
 
-        seen_in_this_upload = set()
+        seen_in_this_upload = {}  # coupon -> {"file": fname, "row": row_no}
         valid_records = []
         rejected_records = []
         total_loaded = 0
@@ -373,31 +377,53 @@ class DataManager:
 
                 # 2. Validasi Kupon Ganda di Dalam Berkas (Intra-file / multi-file upload)
                 if coupon_val in seen_in_this_upload:
+                    orig = seen_in_this_upload[coupon_val]
+                    if isinstance(orig, dict):
+                        if orig.get("file") == fname:
+                            reason_msg = f"Kupon ganda di dalam berkas (duplikat baris #{orig.get('row', '-')})"
+                        else:
+                            reason_msg = f"Kupon ganda di dalam berkas (duplikat berkas '{orig.get('file', '-')}' baris #{orig.get('row', '-')})"
+                    else:
+                        reason_msg = "Kupon ganda di dalam berkas"
+
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
                         "Material": mat_val, "PO": po_val, "Batch": batch_val,
-                        "Reason": "Kupon ganda di dalam berkas"
+                        "Reason": reason_msg
                     })
                     continue
 
                 # 3. Validasi Kupon Sudah Ada di Antrean Master
                 if coupon_val in existing_master_coupons:
+                    mq_info = existing_master_coupons.get(coupon_val, {})
+                    extra = []
+                    if isinstance(mq_info, dict):
+                        if mq_info.get("batch") and mq_info["batch"] != "-":
+                            extra.append(f"batch '{mq_info['batch']}'")
+                        if mq_info.get("file") and mq_info["file"] != "-":
+                            extra.append(f"berkas '{mq_info['file']}'")
+                    if extra:
+                        reason_msg = f"Kupon sudah ada di antrean master ({', '.join(extra)})"
+                    else:
+                        reason_msg = "Kupon sudah ada di antrean master"
+
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
                         "Material": mat_val, "PO": po_val, "Batch": batch_val,
-                        "Reason": "Kupon sudah ada di antrean master"
+                        "Reason": reason_msg
                     })
                     continue
 
                 # 4. Validasi Kupon Sudah Pernah Dipakai (Riwayat Produksi dalam rentang retensi hari)
                 if coupon_val in printed_coupons:
                     past_info = printed_coupons_info.get(coupon_val, {})
-                    ts_date = past_info.get('timestamp', '')[:10] if isinstance(past_info, dict) else ''
-                    reason_msg = f"Kupon sudah pernah dipakai di riwayat produksi ({retention_days} hari terakhir"
+                    ts_val = past_info.get('timestamp', '') if isinstance(past_info, dict) else ''
+                    ts_date = str(ts_val).strip()[:10] if ts_val else ''
                     if ts_date:
-                        reason_msg += f" - tgl {ts_date})"
+                        reason_msg = f"Kupon duplikat riwayat produksi (tgl {ts_date} - {retention_days} hari terakhir)"
                     else:
-                        reason_msg += ")"
+                        reason_msg = f"Kupon duplikat riwayat produksi ({retention_days} hari terakhir)"
+
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
                         "Material": mat_val, "PO": po_val, "Batch": batch_val,
@@ -406,8 +432,8 @@ class DataManager:
                     continue
 
                 # Lolos seluruh kriteria validasi
-                seen_in_this_upload.add(coupon_val)
-                existing_master_coupons.add(coupon_val)
+                seen_in_this_upload[coupon_val] = {"file": fname, "row": row_no}
+                existing_master_coupons[coupon_val] = {"file": fname, "batch": batch_val, "po": po_val}
 
                 valid_records.append({
                     "ID": str(next_id),
@@ -438,7 +464,7 @@ class DataManager:
             "rejected_rows": rejected_records,
             "valid_rows": valid_records,
             "files_processed": len(file_paths),
-            "retention_days": retention_days
+            "retention_days": retention_days,
         }
 
     def export_rejected_rows_csv(self, rejected_rows: list, target_filepath: str) -> bool:

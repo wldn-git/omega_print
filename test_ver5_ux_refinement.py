@@ -564,6 +564,66 @@ class TestVer5UXRefinement(unittest.TestCase):
             self.assertEqual(rejected[0]["Coupon"], "CPN_UN_4")
             self.assertIn("riwayat produksi", rejected[0]["Reason"].lower(), "Kupon UNUSED harus kena duplikat riwayat produksi")
 
+    def test_detailed_duplicate_rejection_reasons_row_and_date(self):
+        """Verifikasi bahwa alasan penolakan kupon ganda/duplikat merinci baris (untuk intra-file) dan tanggal (untuk riwayat produksi)"""
+        import tempfile
+        import os
+        import datetime
+        from data_manager import DataManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dm = DataManager(data_dir=tmpdir)
+            today_str = datetime.datetime.now().strftime('%Y-%m-%d')
+
+            # 1. Daftarkan 1 kupon ke riwayat produksi dengan timestamp hari ini
+            dm.record_printed_coupons([{"Coupon": "CPN_HIST_01", "Status": "OK"}], "old_source.xlsx", "old_report.xlsx")
+
+            # 2. Buat file upload dengan:
+            # - Baris 2: CPN_NEW_01 (sah)
+            # - Baris 3: CPN_NEW_02 (sah)
+            # - Baris 4: CPN_NEW_01 (ganda dalam file -> duplikat baris #2)
+            # - Baris 5: CPN_HIST_01 (duplikat riwayat produksi -> tanggal hari ini)
+            test_df = pd.DataFrame([
+                {"SKU": "NK6172", "Coupon": "CPN_NEW_01", "Material": "MAT-01", "PO": "PO-100", "Batch": "B-100"},
+                {"SKU": "NK6172", "Coupon": "CPN_NEW_02", "Material": "MAT-01", "PO": "PO-100", "Batch": "B-100"},
+                {"SKU": "NK6172", "Coupon": "CPN_NEW_01", "Material": "MAT-01", "PO": "PO-100", "Batch": "B-100"},
+                {"SKU": "NK6172", "Coupon": "CPN_HIST_01", "Material": "MAT-01", "PO": "PO-100", "Batch": "B-100"},
+            ])
+            test_file = os.path.join(tmpdir, "test_file_det.xlsx")
+            test_df.to_excel(test_file, index=False)
+
+            summary = dm.upload_and_clean_files([test_file], retention_days=14)
+            self.assertEqual(summary["total_loaded"], 4)
+            self.assertEqual(summary["valid_count"], 2)
+            self.assertEqual(summary["invalid_count"], 2)
+
+            rej_rows = summary["rejected_rows"]
+            # Baris 4 (CPN_NEW_01) harus menyebutkan duplikat baris #2
+            self.assertEqual(rej_rows[0]["Row"], "4")
+            self.assertEqual(rej_rows[0]["Coupon"], "CPN_NEW_01")
+            self.assertIn("baris #2", rej_rows[0]["Reason"])
+            self.assertIn("Kupon ganda di dalam berkas", rej_rows[0]["Reason"])
+
+            # Baris 5 (CPN_HIST_01) harus menyebutkan tanggal riwayat
+            self.assertEqual(rej_rows[1]["Row"], "5")
+            self.assertEqual(rej_rows[1]["Coupon"], "CPN_HIST_01")
+            self.assertIn(f"tgl {today_str}", rej_rows[1]["Reason"])
+            self.assertIn("riwayat produksi", rej_rows[1]["Reason"])
+
+            # 3. Pengujian antrean master: buat berkas kedua yang memuat kupon yang sudah ada di antrean master
+            test_df2 = pd.DataFrame([
+                {"SKU": "NK6172", "Coupon": "CPN_NEW_02", "Material": "MAT-01", "PO": "PO-101", "Batch": "B-101"},
+            ])
+            test_file2 = os.path.join(tmpdir, "test_file2_det.xlsx")
+            test_df2.to_excel(test_file2, index=False)
+
+            # Kupon CPN_NEW_02 sudah masuk master queue dari upload sebelumnya
+            summary2 = dm.upload_and_clean_files([test_file2], retention_days=14)
+            self.assertEqual(summary2["invalid_count"], 1)
+            rej2 = summary2["rejected_rows"][0]
+            self.assertIn("antrean master", rej2["Reason"])
+            self.assertIn("batch 'B-100'", rej2["Reason"])
+
 if __name__ == "__main__":
     suite = unittest.TestLoader().loadTestsFromTestCase(TestVer5UXRefinement)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
