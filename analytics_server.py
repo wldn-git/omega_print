@@ -51,7 +51,7 @@ class AnalyticsServer:
                 end_date = request.args.get('end_date')
 
                 if not os.path.exists(self.history_log_file):
-                    csv_content = "Waktu_Mulai,Waktu_Selesai,Durasi,Source,Total_Data,Total_Print,Total_NG,NG_Level,Report_File\n"
+                    csv_content = "Waktu_Mulai,Waktu_Selesai,Durasi,Source,PO,Batch,Total_Data,Total_Print,Total_OK,Total_NG,Total_Unused,Report_File\n"
                     return Response(
                         csv_content,
                         mimetype="text/csv; charset=utf-8",
@@ -1191,12 +1191,13 @@ class AnalyticsServer:
                                     <th id="i18n_thSrc">File Sumber</th>
                                     <th id="i18n_thTot">Total Data</th>
                                     <th id="i18n_thPrt">Total Cetak</th>
+                                    <th id="i18n_thTotOk">Total OK</th>
                                     <th id="i18n_thTotNg">Total NG</th>
-                                    <th id="i18n_thReprint">Reprint</th>
+                                    <th id="i18n_thUnused">Unused</th>
                                 </tr>
                             </thead>
                             <tbody id="table_body">
-                                <tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 14px;">Memuat data riwayat...</td></tr>
+                                <tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 14px;">Memuat data riwayat...</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -1282,7 +1283,9 @@ class AnalyticsServer:
                 thTot: "Total Data",
                 thPrt: "Total Cetak",
                 thTotNg: "Total NG",
-                thReprint: "Reprint",
+                thTotOk: "Total OK",
+                thUnused: "Unused",
+                thReprint: "Unused",
                 footerNote: "PT Smartek Sistem Inovasi © 2026 | Sistem Percetakan Batch & Kontrol Mutu Omega MX v2.0 | Tampilan Ruang Manajemen",
                 db7d: "Basis Data: 7 Hari Terakhir",
                 db30d: "Basis Data: 30 Hari Terakhir",
@@ -1362,7 +1365,9 @@ class AnalyticsServer:
                 thTot: "Total Data",
                 thPrt: "Total Print",
                 thTotNg: "Total NG",
-                thReprint: "Reprint",
+                thTotOk: "Total OK",
+                thUnused: "Unused",
+                thReprint: "Unused",
                 footerNote: "PT Smartek Sistem Inovasi © 2026 | Omega MX Batch Printing & Quality Control System v2.0 | Management Room View",
                 db7d: "Dataset: Last 7 Days",
                 db30d: "Dataset: Last 30 Days",
@@ -1442,8 +1447,10 @@ class AnalyticsServer:
                 i18n_thSrc: 'thSrc',
                 i18n_thTot: 'thTot',
                 i18n_thPrt: 'thPrt',
+                i18n_thTotOk: 'thTotOk',
                 i18n_thTotNg: 'thTotNg',
-                i18n_thReprint: 'thReprint',
+                i18n_thUnused: 'thUnused',
+                i18n_thReprint: 'thUnused',
                 i18n_footerNote: 'footerNote'
             };
             for (const [elId, k] of Object.entries(mapIds)) {
@@ -1885,26 +1892,32 @@ class AnalyticsServer:
 
             // Tabel Data Riwayat Terkini Terfilter
             if (filtered.length === 0) {
-                document.getElementById('table_body').innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 14px;">${wtr('emptyRange')}</td></tr>`;
+                document.getElementById('table_body').innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 14px;">${wtr('emptyRange')}</td></tr>`;
             } else {
                 const recent = [...filtered].reverse().slice(0, 12);
                 const rows = recent.map(r => {
+                    const totData = parseInt(r.Total_Data) || 0;
+                    const totPrt = parseInt(r.Total_Print) || 0;
                     const totNgVal = parseInt(r.Total_NG) || 0;
-                    const reprintVal = parseInt(r.NG_Level) || 0;
+                    const totOkVal = r.Total_OK !== undefined ? (parseInt(r.Total_OK) || 0) : Math.max(0, totPrt - totNgVal);
+                    const unusedVal = r.Total_Unused !== undefined ? (parseInt(r.Total_Unused) || 0) : Math.max(0, totData - totPrt);
+
+                    const totOkBadge = `<span class="tag-ok-clean">${totOkVal} OK</span>`;
                     const totNgBadge = totNgVal > 0 
                         ? `<span class="tag-ng-clean">${totNgVal} NG</span>` 
                         : `<span class="tag-ok-clean">0 NG</span>`;
-                    const reprintBadge = reprintVal > 0
-                        ? `<span class="tag-reprint-clean">${reprintVal}x</span>`
+                    const unusedBadge = unusedVal > 0
+                        ? `<span class="tag-reprint-clean">${unusedVal}</span>`
                         : `<span class="tag-zero-clean">0</span>`;
                     return `<tr>
                         <td>${escapeHtml(r.Waktu_Selesai)}</td>
                         <td>${escapeHtml(r.Durasi)}</td>
                         <td title="${escapeHtml(r.Source)}"><b>${escapeHtml(r.Source.length > 25 ? r.Source.substring(0,23) + '..' : r.Source)}</b></td>
-                        <td>${parseInt(r.Total_Data) || 0}</td>
-                        <td>${parseInt(r.Total_Print) || 0}</td>
+                        <td>${totData}</td>
+                        <td>${totPrt}</td>
+                        <td>${totOkBadge}</td>
                         <td>${totNgBadge}</td>
-                        <td>${reprintBadge}</td>
+                        <td>${unusedBadge}</td>
                     </tr>`;
                 }).join('');
                 document.getElementById('table_body').innerHTML = rows;

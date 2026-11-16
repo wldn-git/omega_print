@@ -2834,28 +2834,30 @@ class OmegaBatchApp:
 
         self.hist_tree = ttk.Treeview(
             hist_card,
-            columns=("waktu_mulai", "waktu_selesai", "durasi", "file_src", "load", "total_print", "total_ng", "ng_level", "file_rep"), 
-            displaycolumns=("waktu_mulai", "waktu_selesai", "durasi", "file_src", "load", "total_print", "total_ng", "ng_level"),
+            columns=("waktu_mulai", "waktu_selesai", "durasi", "file_src", "load", "total_print", "total_ok", "total_ng", "unused", "file_rep"), 
+            displaycolumns=("waktu_mulai", "waktu_selesai", "durasi", "file_src", "load", "total_print", "total_ok", "total_ng", "unused"),
             show='headings', height=10
         )
                                       
-        self.hist_tree.heading("waktu_mulai", text=tr("hcol_start"))
-        self.hist_tree.heading("waktu_selesai", text=tr("hcol_end"))
-        self.hist_tree.heading("durasi", text=tr("hcol_duration"))
-        self.hist_tree.heading("file_src", text=tr("hcol_source"))
-        self.hist_tree.heading("load", text=tr("hcol_total_data"))
-        self.hist_tree.heading("total_print", text=tr("hcol_total_print"))
-        self.hist_tree.heading("total_ng", text=tr("hcol_total_ng"))
-        self.hist_tree.heading("ng_level", text=tr("hcol_ng_level"))
+        self.hist_tree.heading("waktu_mulai", text=tr("hcol_start"), anchor=tk.CENTER)
+        self.hist_tree.heading("waktu_selesai", text=tr("hcol_end"), anchor=tk.CENTER)
+        self.hist_tree.heading("durasi", text=tr("hcol_duration"), anchor=tk.CENTER)
+        self.hist_tree.heading("file_src", text=tr("hcol_source"), anchor=tk.W)
+        self.hist_tree.heading("load", text=tr("hcol_total_data"), anchor=tk.CENTER)
+        self.hist_tree.heading("total_print", text=tr("hcol_total_print"), anchor=tk.CENTER)
+        self.hist_tree.heading("total_ok", text=tr("hcol_total_ok"), anchor=tk.CENTER)
+        self.hist_tree.heading("total_ng", text=tr("hcol_total_ng"), anchor=tk.CENTER)
+        self.hist_tree.heading("unused", text=tr("hcol_unused"), anchor=tk.CENTER)
         
-        self.hist_tree.column("waktu_mulai", width=135, anchor=tk.CENTER)
-        self.hist_tree.column("waktu_selesai", width=135, anchor=tk.CENTER)
-        self.hist_tree.column("durasi", width=95, anchor=tk.CENTER)
-        self.hist_tree.column("file_src", width=230)
-        self.hist_tree.column("load", width=85, anchor=tk.CENTER)
-        self.hist_tree.column("total_print", width=85, anchor=tk.CENTER)
-        self.hist_tree.column("total_ng", width=80, anchor=tk.CENTER)
-        self.hist_tree.column("ng_level", width=80, anchor=tk.CENTER)
+        self.hist_tree.column("waktu_mulai", width=140, minwidth=120, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("waktu_selesai", width=140, minwidth=120, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("durasi", width=95, minwidth=80, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("file_src", width=250, minwidth=180, stretch=True)
+        self.hist_tree.column("load", width=90, minwidth=75, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("total_print", width=90, minwidth=75, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("total_ok", width=90, minwidth=75, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("total_ng", width=90, minwidth=75, stretch=False, anchor=tk.CENTER)
+        self.hist_tree.column("unused", width=90, minwidth=75, stretch=False, anchor=tk.CENTER)
 
         self.hist_tree.tag_configure("evenrow", background="#ffffff")
         self.hist_tree.tag_configure("oddrow", background="#f8fafc")
@@ -3419,15 +3421,48 @@ class OmegaBatchApp:
         
         if not df.empty:
             for idx, (_, row) in enumerate(df.iterrows()):
+                raw_tot = row.get("Total_Data", 0)
+                raw_tp  = row.get("Total_Print", 0)
+                raw_tok = row.get("Total_OK", None)
                 raw_tng = row.get("Total_NG", 0)
-                raw_rep = row.get("NG_Level", 0)
-                total_ng_val = 0 if raw_tng is None or str(raw_tng).strip().lower() in ("", "nan") else raw_tng
-                reprint_val = 0 if raw_rep is None or str(raw_rep).strip().lower() in ("", "nan") else raw_rep
+                raw_un  = row.get("Total_Unused", None)
+                
+                try:
+                    total_data_val = int(raw_tot)
+                except Exception:
+                    total_data_val = 0
+
+                try:
+                    total_print_val = int(raw_tp)
+                except Exception:
+                    total_print_val = 0
+
+                try:
+                    total_ng_val = int(raw_tng)
+                except Exception:
+                    total_ng_val = 0
+
+                if raw_tok is not None and str(raw_tok).strip() != "" and str(raw_tok).strip().lower() != "nan":
+                    try:
+                        total_ok_val = int(raw_tok)
+                    except Exception:
+                        total_ok_val = max(0, total_print_val - total_ng_val)
+                else:
+                    total_ok_val = max(0, total_print_val - total_ng_val)
+
+                if raw_un is not None and str(raw_un).strip() != "" and str(raw_un).strip().lower() != "nan":
+                    try:
+                        unused_val = int(raw_un)
+                    except Exception:
+                        unused_val = max(0, total_data_val - total_print_val)
+                else:
+                    unused_val = max(0, total_data_val - total_print_val)
+
                 row_tag = "evenrow" if idx % 2 == 0 else "oddrow"
                 self.hist_tree.insert("", tk.END, values=(
                     row["Waktu_Mulai"], row["Waktu_Selesai"], row.get("Durasi", "-"), 
-                    row["Source"], row["Total_Data"], row["Total_Print"], 
-                    total_ng_val, reprint_val, row["Report_File"]
+                    row["Source"], total_data_val, total_print_val, 
+                    total_ok_val, total_ng_val, unused_val, row["Report_File"]
                 ), tags=(row_tag,))
 
     def open_selected_history(self):
@@ -3715,13 +3750,9 @@ class OmegaBatchApp:
             threading.Thread(target=_worker_test, daemon=True).start()
         
     def check_is_simulation(self):
-        """Pemeriksaan status mode simulasi secara thread-safe (Hanya aktif jika role adalah developer)"""
+        """Pemeriksaan status mode simulasi secara thread-safe"""
         try:
-            if self.current_user is not None:
-                user_role = self.current_user.get("role", "")
-                if user_role != "developer":
-                    return False
-            return bool(self.is_simulation.get())
+            return bool(getattr(self, 'is_simulation', None) and self.is_simulation.get())
         except Exception:
             return False
 
@@ -3791,11 +3822,15 @@ class OmegaBatchApp:
   
     def run_batch_print(self):
         if getattr(self, '_warmup_timer_id', None) is not None and getattr(self, '_warmup_remaining', 0) > 0:
-            return messagebox.showwarning(
-                tr("warmup_active_title"),
-                tr("warmup_active_msg", sec=self._warmup_remaining),
-                parent=self.root
-            )
+            if not self.check_is_simulation():
+                return messagebox.showwarning(
+                    tr("warmup_active_title"),
+                    tr("warmup_active_msg", sec=self._warmup_remaining),
+                    parent=self.root
+                )
+            else:
+                self.cancel_warmup_lock()
+
         if getattr(self, 'is_printing', False):
             return messagebox.showwarning("Sedang Berjalan", "Proses cetak batch sedang berlangsung!")
 
@@ -3830,7 +3865,7 @@ class OmegaBatchApp:
         else:
             confirm_msg = f"Mulai cetak {len(items_to_print)} data?"
 
-        if not self.is_simulation.get() and not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
+        if not self.check_is_simulation() and not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
             if messagebox.askyesno("Scanner Terputus", "Scanner Keyence belum terhubung!\nHubungkan kedua scanner sekarang?"):
                 # Koneksi berjalan di background; batch dilanjutkan otomatis bila kedua scanner berhasil terhubung
                 self.connect_all_scanners(on_finished=lambda ok: self.run_batch_print() if ok else None)
@@ -3854,14 +3889,21 @@ class OmegaBatchApp:
         self.count_ng = len(already_ng_items)
         self.current_judgments = len(already_ok_items) + len(already_ng_items)
         for item in items_to_print:
-            self.tree.item(item, tags=())
+            if item in self.tree.get_children():
+                self.tree.item(item, tags=())
 
-        self.expected_total_judgments = getattr(self, 'total_valid_print_data', len(all_items))
+        self.expected_total_judgments = getattr(self, 'total_valid_print_data', len(items_to_print))
         self.is_printing = True
         self.stop_requested = False
         self.pause_requested = False
         self.consecutive_ng_count = 0
         self.cascade_warning_active = False
+
+        if self.check_is_simulation():
+            self.interlock_alarm_active = False
+            self.modbus_alarm_active = False
+            self.cascade_warning_active = False
+            self.pause_requested = False
 
         # Update status tombol UI & Indikator Sistem
         if hasattr(self, 'btn_batch_print'): self.btn_batch_print.config(state="disabled")
@@ -3870,7 +3912,15 @@ class OmegaBatchApp:
         self.set_system_status("RUNNING")
         self._sync_conveyor_permissive()
 
+        if hasattr(self, 'draw_progress_gauge'):
+            self.draw_progress_gauge(self.current_judgments, self.expected_total_judgments, 0)
+
         self.log_msg(f"=== MEMULAI BATCH PRINTING ({len(items_to_print)} DATA) ===")
+        if self.check_is_simulation():
+            if self.check_is_auto_judge_sim():
+                self.log_msg("[SIMULASI] Mode Simulasi Aktif dengan Auto-Scan QC Otomatis.")
+            else:
+                self.log_msg("[SIMULASI] Mode Simulasi Aktif (Auto-Scan QC Tidak Dicentang). Silakan gunakan tombol 'JUDGE OK' atau 'JUDGE NG' untuk memproses kardus, atau centang 'Auto-Scan QC'.")
         
         # Jalankan loop cetak di Background Thread agar GUI tetap mulus dan responsif
         threading.Thread(target=self._worker_batch_print, args=(list(items_to_print),), daemon=True).start()
@@ -3886,17 +3936,17 @@ class OmegaBatchApp:
             if not self.is_simulation.get():
                 self.send_and_read("STOP")
         else:
-            if getattr(self, 'last_stop_btn_state', False):
+            if getattr(self, 'last_stop_btn_state', False) and not self.check_is_simulation():
                 self.log_msg("[PERINGATAN] Tombol Stop fisik di panel PLC masih aktif (DI 4 ON). Lepaskan tombol sebelum melanjutkan.")
                 messagebox.showwarning("Tombol Stop Aktif", "Tombol Stop pada panel PLC masih dalam posisi tertekan!\nLepaskan tombol terlebih dahulu untuk melanjutkan.", parent=self.root)
                 return
-            if not self.is_simulation.get() and not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
+            if not self.check_is_simulation() and not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
                 self.log_msg("[PERINGATAN] Scanner Keyence belum terhubung. Hubungkan scanner terlebih dahulu sebelum melanjutkan batch.")
                 messagebox.showwarning("Scanner Terputus", "Scanner Keyence belum terhubung!\nHubungkan scanner terlebih dahulu untuk melanjutkan batch.", parent=self.root)
                 return
             self.pause_requested = False
             self.log_msg("-> [RESUME] Melanjutkan pengiriman batch printing...")
-            if not self.is_simulation.get():
+            if not self.check_is_simulation():
                 self.send_and_read("START")
 
         self._sync_pause_button_ui()
@@ -4061,9 +4111,24 @@ class OmegaBatchApp:
             self.log_msg("-> [!] Trigger START dikirim (Mesin running).")
             time.sleep(0.5)
 
+            # Loop background otomatis scan QC untuk mode simulasi bila Auto-Scan QC aktif
+            if self.check_is_simulation():
+                def _sim_auto_scan_runner():
+                    while getattr(self, 'is_printing', False) and not getattr(self, 'stop_requested', False):
+                        time.sleep(0.4)
+                        if getattr(self, 'pause_requested', False):
+                            continue
+                        if self.check_is_simulation() and self.check_is_auto_judge_sim():
+                            if self.waiting_queue:
+                                try:
+                                    self.root.after(0, lambda: self.simulate_judge(True))
+                                except Exception:
+                                    pass
+                threading.Thread(target=_sim_auto_scan_runner, daemon=True).start()
+
             for idx, item in enumerate(items_to_print):
                 # 1. Backpressure Control: Tunggu jika antrean in-transit sudah mencapai batas maksimum (mencegah overflow buffer)
-                max_queue = getattr(self, 'max_queue_transit', 10)
+                max_queue = 50 if self.check_is_simulation() else getattr(self, 'max_queue_transit', 10)
                 while len(self.waiting_queue) >= max_queue:
                     if getattr(self, 'stop_requested', False):
                         break
@@ -4907,7 +4972,10 @@ class OmegaBatchApp:
             else:
                 self.log_msg(f"   [!] WARNING: CSTATUS Mesin ({current_count}) lebih kecil dari target ({self.expected_total_judgments}).")
             self.batch_completed = True
-            self.root.after(0, self.check_completion)
+            try:
+                self.root.after(0, self.check_completion)
+            except Exception:
+                pass
 
         threading.Thread(target=_worker_finalize, daemon=True).start()
 
@@ -5525,15 +5593,11 @@ class OmegaBatchApp:
     def evaluate_conveyor_permissive(self):
         """
         Menentukan apakah konveyor diizinkan berjalan (Permissive Run DO 4).
-        Kondisi Aman:
-        1. Batch sedang aktif (is_printing == True)
-        2. Tidak dalam status PAUSE atau STOP
-        3. Tidak ada alarm interlock fisik (DI 3 aman / True)
-        4. Tidak ada alarm kritis Modbus I/O
-        5. Tidak ada alarm cascade NG
-        6. Tidak ada popup disconnect hardware yang aktif
-        7. Printer & Scanner online (jika bukan mode simulasi)
         """
+        # Dalam mode simulasi, interlock hardware tidak berlaku sama sekali
+        if self.check_is_simulation():
+            return getattr(self, 'is_printing', False) and not getattr(self, 'pause_requested', False) and not getattr(self, 'stop_requested', False)
+
         if not getattr(self, 'is_printing', False):
             return False
         if getattr(self, 'pause_requested', False) or getattr(self, 'stop_requested', False):
@@ -5546,16 +5610,10 @@ class OmegaBatchApp:
             return False
         if hasattr(self, '_active_alarm_dialogs') and self._active_alarm_dialogs:
             return False
-        is_sim = False
-        try:
-            is_sim = bool(self.is_simulation.get())
-        except Exception:
-            is_sim = getattr(self, '_mb_cfg_snapshot', {}).get("is_simulation", False)
-        if not is_sim:
-            if not getattr(self, 'printer_connected', False):
-                return False
-            if not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
-                return False
+        if not getattr(self, 'printer_connected', False):
+            return False
+        if not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
+            return False
         return True
 
     def _sync_conveyor_permissive(self):
@@ -5571,34 +5629,39 @@ class OmegaBatchApp:
         slave = self.slave_id.get() if hasattr(self, 'slave_id') else 1
         is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
 
-        is_sim = False
-        try:
-            is_sim = bool(self.is_simulation.get())
-        except Exception:
-            is_sim = getattr(self, '_mb_cfg_snapshot', {}).get("is_simulation", False)
+        if self.check_is_simulation():
+            is_fault = False
+            is_paused = bool(getattr(self, 'pause_requested', False))
+            is_good = bool(desired)
+        else:
+            is_sim = False
+            try:
+                is_sim = bool(self.is_simulation.get())
+            except Exception:
+                is_sim = getattr(self, '_mb_cfg_snapshot', {}).get("is_simulation", False)
 
-        hw_disconnected = (not is_sim) and (
-            not getattr(self, 'printer_connected', False) or
-            not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False))
-        )
+            hw_disconnected = (not is_sim) and (
+                not getattr(self, 'printer_connected', False) or
+                not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False))
+            )
 
-        is_fault = bool(
-            getattr(self, 'cascade_warning_active', False) or
-            getattr(self, 'consecutive_ng_count', 0) >= 3 or
-            getattr(self, 'modbus_alarm_active', False) or
-            getattr(self, 'interlock_alarm_active', False) or
-            getattr(self, '_conveyor_feedback_alarm_active', False) or
-            hw_disconnected
-        )
-        is_paused = bool(
-            getattr(self, 'pause_requested', False) or
-            getattr(self, 'is_paused', False) or
-            getattr(self, 'interlock_alarm_active', False) or
-            getattr(self, 'active_sys_status', '') in ('PAUSED', 'DIJEDA', 'ALARM')
-        )
-        is_good = bool(
-            not is_fault and not is_paused and desired
-        )
+            is_fault = bool(
+                getattr(self, 'cascade_warning_active', False) or
+                getattr(self, 'consecutive_ng_count', 0) >= 3 or
+                getattr(self, 'modbus_alarm_active', False) or
+                getattr(self, 'interlock_alarm_active', False) or
+                getattr(self, '_conveyor_feedback_alarm_active', False) or
+                hw_disconnected
+            )
+            is_paused = bool(
+                getattr(self, 'pause_requested', False) or
+                getattr(self, 'is_paused', False) or
+                getattr(self, 'interlock_alarm_active', False) or
+                getattr(self, 'active_sys_status', '') in ('PAUSED', 'DIJEDA', 'ALARM')
+            )
+            is_good = bool(
+                not is_fault and not is_paused and desired
+            )
 
         def _do_write():
             try:
@@ -5851,7 +5914,7 @@ class OmegaBatchApp:
                         self.modbus_connected = False
                         self.update_hardware_indicators()
                         # Fail-Safe: Jika I/O terputus saat cetak, interlock safety & rejector tidak bisa dijamin!
-                        if getattr(self, 'is_printing', False) and not getattr(self, 'panel_bypass_mode', False):
+                        if getattr(self, 'is_printing', False) and not getattr(self, 'panel_bypass_mode', False) and not self.check_is_simulation():
                             if not getattr(self, 'modbus_alarm_active', False):
                                 self.modbus_alarm_active = True
                                 self.interlock_alarm_active = True
@@ -5867,6 +5930,8 @@ class OmegaBatchApp:
 
     def _process_di_signals(self, di_bits):
         """Memproses sinyal digital input (Sensor Scanner, Safety Interlock, Conveyor Feedback, Bypass Panel, Debounce)"""
+        if self.check_is_simulation():
+            return
         # 1. Pengecekan Mode Bypass / Manual Panel PLC (DI 5)
         is_bypass = False
         if len(di_bits) > 5:
@@ -6783,8 +6848,13 @@ class OmegaBatchApp:
             if hasattr(self, 'lbl_data_source'): self.lbl_data_source.config(text=tr("lbl_data_source"))
             if hasattr(self, 'btn_load'): self.btn_load.config(text=tr("btn_select_file"))
             if hasattr(self, 'btn_api'): self.btn_api.config(text=tr("btn_fetch_api"))
-            if hasattr(self, 'lbl_file_chip') and not getattr(self, 'current_filename', ''):
-                self.lbl_file_chip.config(text=self._format_chip_text(tr("lbl_no_file")))
+            if hasattr(self, 'lbl_file_chip'):
+                if getattr(self, 'selected_po', '') and getattr(self, 'selected_batch', ''):
+                    summary = self.data_manager.get_batch_summary(self.selected_po, self.selected_batch)
+                    chip_txt = f"SKU: {summary['sku']} | Mat: {summary['material']} | PO: {self.selected_po} | Batch: {self.selected_batch} | Total: {summary.get('ready', 0)} Box"
+                    self.lbl_file_chip.config(text=self._format_chip_text(chip_txt, max_len=55))
+                elif not getattr(self, 'current_filename', ''):
+                    self.lbl_file_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
             if hasattr(self, 'btn_apply_col'): self.btn_apply_col.config(text=tr("btn_apply"))
             if hasattr(self, 'btn_web_ana'): self.btn_web_ana.config(text=tr("btn_web_analytics"))
             if hasattr(self, 'lbl_ng_title'): self.lbl_ng_title.config(text=tr("card_last_ng"))
@@ -6829,14 +6899,15 @@ class OmegaBatchApp:
             if hasattr(self, 'btn_export_history_csv'): self.btn_export_history_csv.config(text=tr("btn_export_raw_csv"))
             if hasattr(self, 'btn_open_excel_hist'): self.btn_open_excel_hist.config(text=tr("btn_open_excel"))
             if hasattr(self, 'hist_tree'):
-                self.hist_tree.heading("waktu_mulai", text=tr("hcol_start"))
-                self.hist_tree.heading("waktu_selesai", text=tr("hcol_end"))
-                self.hist_tree.heading("durasi", text=tr("hcol_duration"))
-                self.hist_tree.heading("file_src", text=tr("hcol_source"))
-                self.hist_tree.heading("load", text=tr("hcol_total_data"))
-                self.hist_tree.heading("total_print", text=tr("hcol_total_print"))
-                self.hist_tree.heading("total_ng", text=tr("hcol_total_ng"))
-                self.hist_tree.heading("ng_level", text=tr("hcol_ng_level"))
+                self.hist_tree.heading("waktu_mulai", text=tr("hcol_start"), anchor=tk.CENTER)
+                self.hist_tree.heading("waktu_selesai", text=tr("hcol_end"), anchor=tk.CENTER)
+                self.hist_tree.heading("durasi", text=tr("hcol_duration"), anchor=tk.CENTER)
+                self.hist_tree.heading("file_src", text=tr("hcol_source"), anchor=tk.W)
+                self.hist_tree.heading("load", text=tr("hcol_total_data"), anchor=tk.CENTER)
+                self.hist_tree.heading("total_print", text=tr("hcol_total_print"), anchor=tk.CENTER)
+                self.hist_tree.heading("total_ok", text=tr("hcol_total_ok"), anchor=tk.CENTER)
+                self.hist_tree.heading("total_ng", text=tr("hcol_total_ng"), anchor=tk.CENTER)
+                self.hist_tree.heading("unused", text=tr("hcol_unused"), anchor=tk.CENTER)
 
             # Tab 3: Connectivity
             if hasattr(self, 'lf_conn_printer'): self.lf_conn_printer.config(text=tr("conn_printer_group"))

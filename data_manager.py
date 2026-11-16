@@ -125,12 +125,33 @@ class DataManager:
             else:
                 df = pd.DataFrame()
 
+            standard_cols = [
+                "Waktu_Mulai", "Waktu_Selesai", "Durasi", "Source", "PO", "Batch",
+                "Total_Data", "Total_Print", "Total_OK", "Total_NG", "Total_Unused", "Report_File"
+            ]
+
             if df.empty:
-                # Tulis file kosong dengan header
-                headers = ["Waktu_Mulai", "Waktu_Selesai", "Durasi", "Source", "Total_Data", "Total_Print", "Total_NG", "NG_Level", "Report_File"]
-                pd.DataFrame(columns=headers).to_csv(target_filepath, index=False, encoding='utf-8')
+                # Tulis file kosong dengan header standar
+                pd.DataFrame(columns=standard_cols).to_csv(target_filepath, index=False, encoding='utf-8')
             else:
-                df.to_csv(target_filepath, index=False, encoding='utf-8')
+                # Pastikan seluruh kolom standar tersedia & terhitung jika format historis lama
+                tot_p = pd.to_numeric(df.get("Total_Print", 0), errors="coerce").fillna(0)
+                tot_ng = pd.to_numeric(df.get("Total_NG", 0), errors="coerce").fillna(0)
+                tot_d = pd.to_numeric(df.get("Total_Data", 0), errors="coerce").fillna(0)
+
+                if "Total_OK" not in df.columns or df["Total_OK"].isna().any():
+                    df["Total_OK"] = (tot_p - tot_ng).apply(lambda v: max(0, int(v)))
+                if "Total_Unused" not in df.columns or df["Total_Unused"].isna().any():
+                    df["Total_Unused"] = (tot_d - tot_p).apply(lambda v: max(0, int(v)))
+                if "PO" not in df.columns:
+                    df["PO"] = "-"
+                if "Batch" not in df.columns:
+                    df["Batch"] = "-"
+                if "Total_NG" not in df.columns:
+                    df["Total_NG"] = tot_ng.astype(int)
+
+                export_cols = [c for c in standard_cols if c in df.columns]
+                df[export_cols].to_csv(target_filepath, index=False, encoding='utf-8')
             return True
         except Exception as e:
             print(f"Error exporting summary CSV: {e}")
@@ -434,6 +455,8 @@ class DataManager:
         """Mengekspor daftar kupon hasil produksi batch ke file CSV"""
         try:
             df = pd.DataFrame(records)
+            if 'Cycle' in df.columns:
+                df = df.drop(columns=['Cycle'])
             df.to_csv(target_filepath, index=False, encoding='utf-8')
             return True
         except Exception as e:
@@ -586,9 +609,23 @@ class DataManager:
             
         try:
             df = pd.read_csv(self.history_log_file)
+            tot_p = pd.to_numeric(df.get("Total_Print", 0), errors="coerce").fillna(0)
+            tot_ng = pd.to_numeric(df.get("Total_NG", 0), errors="coerce").fillna(0)
+            tot_d = pd.to_numeric(df.get("Total_Data", 0), errors="coerce").fillna(0)
+
             if "Total_NG" not in df.columns:
-                idx_col = df.columns.get_loc("NG_Level") if "NG_Level" in df.columns else len(df.columns)
-                df.insert(idx_col, "Total_NG", 0)
+                df["Total_NG"] = tot_ng.astype(int)
+            if "Total_OK" not in df.columns or df["Total_OK"].isna().any():
+                df["Total_OK"] = (tot_p - tot_ng).apply(lambda v: max(0, int(v)))
+            if "Total_Unused" not in df.columns or df["Total_Unused"].isna().any():
+                df["Total_Unused"] = (tot_d - tot_p).apply(lambda v: max(0, int(v)))
+            if "PO" not in df.columns:
+                df["PO"] = "-"
+            if "Batch" not in df.columns:
+                df["Batch"] = "-"
+            if "NG_Level" in df.columns:
+                df = df.drop(columns=["NG_Level"])
+
             df = df.sort_values(by="Waktu_Selesai", ascending=False) 
             
             if filter_val == "last_20":
@@ -695,17 +732,18 @@ class DataManager:
                 "Total_OK": total_ok,
                 "Total_NG": total_ng,
                 "Total_Unused": total_unused,
-                "NG_Level": 0,
                 "Report_File": relative_report_path
             }])
             
             if os.path.exists(self.history_log_file):
                 try:
                     existing_df = pd.read_csv(self.history_log_file)
-                    for col_needed in ["PO", "Batch", "Total_OK", "Total_Unused"]:
+                    for col_needed in ["PO", "Batch", "Total_OK", "Total_NG", "Total_Unused"]:
                         if col_needed not in existing_df.columns:
                             existing_df[col_needed] = "-" if "Total" not in col_needed else 0
-                            existing_df.to_csv(self.history_log_file, index=False)
+                    if "NG_Level" in existing_df.columns:
+                        existing_df = existing_df.drop(columns=["NG_Level"])
+                    existing_df.to_csv(self.history_log_file, index=False)
                 except Exception:
                     pass
                 new_log.to_csv(self.history_log_file, mode='a', header=False, index=False)

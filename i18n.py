@@ -245,8 +245,10 @@ TRANSLATIONS = {
         "hcol_source": "Sumber Data",
         "hcol_total_data": "Total Data",
         "hcol_total_print": "Total Cetak",
+        "hcol_total_ok": "Total OK",
         "hcol_total_ng": "Total NG",
-        "hcol_ng_level": "Reprint",
+        "hcol_unused": "Unused",
+        "hcol_ng_level": "Unused",
 
         # --- Tab 3: Koneksi (Connectivity) ---
         "conn_printer_group": " Konfigurasi Printer Omega MX (TCP/IP) ",
@@ -681,8 +683,10 @@ TRANSLATIONS = {
         "hcol_source": "Data Source",
         "hcol_total_data": "Total Data",
         "hcol_total_print": "Total Printed",
+        "hcol_total_ok": "Total OK",
         "hcol_total_ng": "Total NG",
-        "hcol_ng_level": "Reprint",
+        "hcol_unused": "Unused",
+        "hcol_ng_level": "Unused",
 
         # --- Tab 3: Koneksi (Connectivity) ---
         "conn_printer_group": " Omega MX Printer Configuration (TCP/IP) ",

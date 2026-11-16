@@ -100,7 +100,7 @@ class TestVer5UXRefinement(unittest.TestCase):
         finally:
             self.app.data_manager = old_dm
 
-    @patch("tkinter.messagebox.askyesno", return_value=True)
+    @patch("main.messagebox.askyesno", return_value=True)
     def test_init_batch_flow(self, mock_ask):
         """Verifikasi inisialisasi batch dengan konfirmasi dialog dan pemuatan data READY"""
         test_df = pd.DataFrame([
@@ -192,5 +192,135 @@ class TestVer5UXRefinement(unittest.TestCase):
         finally:
             self.app.data_manager = old_dm
 
+    @patch("main.messagebox.askyesno", return_value=True)
+    def test_simulation_mode_runs_without_interlocks(self, mock_ask):
+        """Verifikasi mode simulasi berjalan mulus tanpa terhalang interlock apapun"""
+        self.app.is_simulation.set(True)
+        self.assertTrue(self.app.check_is_simulation())
+
+        # 1. Verifikasi evaluate_conveyor_permissive tidak terhalang interlock di mode simulasi
+        self.app.is_printing = True
+        self.app.pause_requested = False
+        self.app.stop_requested = False
+        self.app.interlock_alarm_active = True # Sengaja diset True
+        self.assertTrue(self.app.evaluate_conveyor_permissive(), "Mode simulasi harus mengabaikan alarm interlock fisik")
+        self.app.is_printing = False
+
+        # 2. Verifikasi _process_di_signals tidak memicu alarm di mode simulasi
+        di_all_off = [False] * 8
+        self.app._process_di_signals(di_all_off)
+        self.assertFalse(self.app.pause_requested, "Mode simulasi tidak boleh di-pause oleh sinyal DI fisik")
+
+        # 3. Verifikasi run_batch_print di mode simulasi tidak crash dan langsung running
+        self.app.batch_item_keys = ["sim_1", "sim_2"]
+        self.app.table_items_data["sim_1"] = {"no": 1, "sku": "SKU", "qr": "Q1", "mat": "M1", "status": "READY"}
+        self.app.table_items_data["sim_2"] = {"no": 2, "sku": "SKU", "qr": "Q2", "mat": "M1", "status": "READY"}
+        self.app.total_valid_print_data = 2
+        self.app.expected_total_judgments = 2
+
+        with patch.object(self.app, "_worker_batch_print") as mock_worker:
+            self.app.run_batch_print()
+            self.assertTrue(self.app.is_printing)
+            self.assertFalse(self.app.interlock_alarm_active)
+            self.assertFalse(self.app.pause_requested)
+            mock_worker.assert_called_once()
+        self.app.is_printing = False
+
+    def test_history_table_columns_total_ok_and_unused(self):
+        """Verifikasi bahwa tabel riwayat produksi memiliki kolom Total OK dan Unused di posisi paling kanan"""
+        cols = list(self.app.hist_tree['columns'])
+        disp_cols = list(self.app.hist_tree['displaycolumns'])
+
+        self.assertIn("total_ok", cols)
+        self.assertIn("unused", cols)
+        self.assertNotIn("ng_level", cols)
+
+        # Verifikasi urutan displaycolumns: metrik ditaruh di paling kanan
+        self.assertEqual(disp_cols[-3:], ["total_ok", "total_ng", "unused"])
+
+        # Verifikasi kolom file_src memiliki stretch=True agar tabel mengisi penuh layar
+        self.assertTrue(bool(self.app.hist_tree.column("file_src", "stretch")))
+
+        # Verifikasi pemuatan baris riwayat ke tabel
+        mock_df = pd.DataFrame([{
+            "Waktu_Mulai": "2026-11-16 12:00:00",
+            "Waktu_Selesai": "2026-11-16 12:05:00",
+            "Durasi": "00:05:00",
+            "Source": "PO_1_Batch_1.xlsx",
+            "Total_Data": 20,
+            "Total_Print": 18,
+            "Total_OK": 16,
+            "Total_NG": 2,
+            "Total_Unused": 2,
+            "Report_File": "2026/11/report.xlsx"
+        }])
+        mock_dm = MagicMock()
+        mock_dm.get_filtered_history.return_value = mock_df
+        old_dm = self.app.data_manager
+        self.app.data_manager = mock_dm
+        try:
+            self.app.load_history_table()
+            children = self.app.hist_tree.get_children()
+            self.assertEqual(len(children), 1)
+            row_vals = self.app.hist_tree.item(children[0])['values']
+            # values: waktu_mulai, waktu_selesai, durasi, file_src, load, total_print, total_ok, total_ng, unused, file_rep
+            self.assertEqual(row_vals[4], 20) # Total Data
+            self.assertEqual(row_vals[5], 18) # Total Print
+            self.assertEqual(row_vals[6], 16) # Total OK
+            self.assertEqual(row_vals[7], 2)  # Total NG
+            self.assertEqual(row_vals[8], 2)  # Unused
+            self.assertEqual(row_vals[9], "2026/11/report.xlsx")
+        finally:
+            self.app.data_manager = old_dm
+
+    def test_export_summary_csv_alignment(self):
+        """Verifikasi bahwa file CSV mentah hasil ekspor menyelaraskan kolom Total OK dan Total Unused"""
+        import tempfile
+        import os
+        from data_manager import DataManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dm = DataManager(base_dir=tmpdir)
+            target_csv = os.path.join(tmpdir, "test_summary.csv")
+
+            # 1. Ekspor ketika log kosong
+            ok = dm.export_summary_csv(target_csv)
+            self.assertTrue(ok)
+            df_empty = pd.read_csv(target_csv)
+            self.assertIn("Total_OK", df_empty.columns)
+            self.assertIn("Total_Unused", df_empty.columns)
+            self.assertIn("Total_NG", df_empty.columns)
+            self.assertNotIn("NG_Level", df_empty.columns)
+
+            # 2. Ekspor dengan data produksi riwayat
+            records = [
+                {"No": 1, "SKU": "S1", "QR": "Q1", "Matl Code": "M1", "Status": "OK", "Scanner 1": "Q1", "Scanner 2": "Q1"},
+                {"No": 2, "SKU": "S1", "QR": "Q2", "Matl Code": "M1", "Status": "NG", "Scanner 1": "NG", "Scanner 2": "NG"}
+            ]
+            dm.save_history_excel(
+                current_filename="test.xlsx",
+                total_load_data=5,
+                print_cycle=1,
+                history_records=records,
+                batch_start_time="2026-11-16 12:00:00",
+                po="1100001",
+                batch="21272",
+                total_unused=3
+            )
+
+            ok2 = dm.export_summary_csv(target_csv)
+            self.assertTrue(ok2)
+            df_filled = pd.read_csv(target_csv)
+            self.assertEqual(len(df_filled), 1)
+            self.assertEqual(int(df_filled.iloc[0]["Total_Data"]), 5)
+            self.assertEqual(int(df_filled.iloc[0]["Total_Print"]), 2)
+            self.assertEqual(int(df_filled.iloc[0]["Total_OK"]), 1)
+            self.assertEqual(int(df_filled.iloc[0]["Total_NG"]), 1)
+            self.assertEqual(int(df_filled.iloc[0]["Total_Unused"]), 3)
+            self.assertNotIn("NG_Level", df_filled.columns)
+
 if __name__ == "__main__":
-    unittest.main()
+    suite = unittest.TestLoader().loadTestsFromTestCase(TestVer5UXRefinement)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    import os
+    os._exit(0 if result.wasSuccessful() else 1)
