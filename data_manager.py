@@ -685,17 +685,19 @@ class DataManager:
 
     def save_history_excel(self, current_filename, total_load_data, print_cycle=1, history_records=None, batch_start_time=None, po=None, batch=None, total_unused=0):
         """Bikin folder bulan & tahun, save Excel (dengan penanganan file lock), dan tambah ke master CSV log"""
-        if not history_records: return False, "Tidak ada data history."
+        history_records = history_records or []
+        if not history_records and total_unused == 0: return False, "Tidak ada data history."
         
-        df_history = pd.DataFrame(history_records)
-        total_ok = len(df_history[df_history['Status'] == 'OK'])
-        total_ng = len(df_history[df_history['Status'] == 'NG'])
+        df_history = pd.DataFrame(history_records) if history_records else pd.DataFrame(columns=["No", "SKU", "Coupon QR", "Material Code", "Status", "Scanner 1", "Scanner 2"])
+        total_ok = len(df_history[df_history['Status'] == 'OK']) if 'Status' in df_history.columns else 0
+        total_ng = len(df_history[df_history['Status'] == 'NG']) if 'Status' in df_history.columns else 0
+        total_printed = len(df_history[df_history['Status'].isin(['OK', 'NG'])]) if 'Status' in df_history.columns else len(df_history)
 
         summary_data = {
             "PO": [po if po else "-"],
             "Batch": [batch if batch else "-"],
             "Load Data": [total_load_data],
-            "Total Print": [len(df_history)],
+            "Total Print": [total_printed],
             "Total OK": [total_ok],
             "Total NG": [total_ng],
             "Total Unused": [total_unused]
@@ -757,7 +759,7 @@ class DataManager:
                 "PO": po if po else "-",
                 "Batch": batch if batch else "-",
                 "Total_Data": total_load_data, 
-                "Total_Print": len(df_history), 
+                "Total_Print": total_printed, 
                 "Total_OK": total_ok,
                 "Total_NG": total_ng,
                 "Total_Unused": total_unused,

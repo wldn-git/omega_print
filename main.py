@@ -179,6 +179,7 @@ class OmegaBatchApp:
         self.selected_batch = ""
         self.active_table_filter = "SEMUA"
         self.raw_master_batch_data = [] 
+        self._pending_gui_callbacks = [] 
         
         # --- Hardware Connection Variables ---
         self.conn_mode = tk.StringVar(value="TCP")
@@ -846,10 +847,30 @@ class OmegaBatchApp:
         if threading.current_thread() is threading.main_thread():
             _apply()
         else:
+            self.schedule_gui_callback(_apply)
+
+    def schedule_gui_callback(self, callback):
+        """Menjadwalkan eksekusi fungsi GUI di main thread secara thread-safe."""
+        if threading.current_thread() is threading.main_thread():
+            callback()
+        else:
             try:
-                self.root.after(0, _apply)
+                self.root.after(0, callback)
             except Exception:
-                pass
+                if not hasattr(self, '_pending_gui_callbacks'):
+                    self._pending_gui_callbacks = []
+                self._pending_gui_callbacks.append(callback)
+
+    def process_pending_gui_callbacks(self):
+        """Mengeksekusi antrean callback GUI saat event loop Tkinter tidak aktif (misal di unit test)."""
+        if hasattr(self, '_pending_gui_callbacks') and self._pending_gui_callbacks:
+            cbs = list(self._pending_gui_callbacks)
+            self._pending_gui_callbacks.clear()
+            for cb in cbs:
+                try:
+                    cb()
+                except Exception as e:
+                    print(f"Error in pending gui callback: {e}")
 
     def update_hardware_indicators(self):
         """Update live status dot hardware & API di sidebar secara thread-safe"""
@@ -2760,10 +2781,7 @@ class OmegaBatchApp:
         if threading.current_thread() is threading.main_thread():
             _apply()
         else:
-            try:
-                self.root.after(0, _apply)
-            except Exception:
-                pass
+            self.schedule_gui_callback(_apply)
 
     def _on_ftp_image_received(self, file_path):
         """Callback saat scanner menembakkan foto ke embedded FTP server"""
@@ -4173,15 +4191,21 @@ class OmegaBatchApp:
 
     def stop_batch_print(self, skip_confirm=False):
         """Meminta penghentian proses cetak batch oleh operator dan penutupan batch (Option A ver5.0)"""
-        if getattr(self, 'is_printing', False):
-            unprinted_items = [
-                it for it in self.tree.get_children() 
-                if 'ok' not in self.tree.item(it, 'tags') 
-                and 'ng' not in self.tree.item(it, 'tags') 
-                and 'duplicate' not in self.tree.item(it, 'tags') 
-                and 'unused' not in self.tree.item(it, 'tags')
-            ]
-            msg = tr("confirm_stop_batch_body", count=len(unprinted_items))
+        is_active = getattr(self, 'is_printing', False) or getattr(self, 'pause_requested', False) or (getattr(self, 'current_judgments', 0) > 0 and not getattr(self, 'batch_completed', False))
+        if is_active:
+            # 1. Hitung jumlah kupon target, kupon yang sudah divalidasi (OK & NG), dan sisa yang belum divalidasi (UNUSED)
+            total_target = getattr(self, 'total_valid_print_data', getattr(self, 'total_load_data', 0))
+            if total_target == 0 and hasattr(self, 'raw_master_batch_data') and self.raw_master_batch_data:
+                total_target = len(self.raw_master_batch_data)
+            if total_target == 0 and hasattr(self, 'batch_item_keys') and self.batch_item_keys:
+                total_target = len(self.batch_item_keys)
+
+            total_ok = getattr(self, 'count_ok', 0)
+            total_ng = getattr(self, 'count_ng', 0)
+            total_judged = max(total_ok + total_ng, getattr(self, 'current_judgments', 0), len(self.history_records))
+            total_unused = max(0, total_target - total_judged)
+
+            msg = tr("confirm_stop_batch_body", count=total_unused)
             if not skip_confirm:
                 ans = messagebox.askyesno(tr("confirm_stop_batch_title"), msg, parent=self.root)
                 if not ans:
@@ -4189,6 +4213,7 @@ class OmegaBatchApp:
 
             self.stop_requested = True
             self.pause_requested = False
+            self.is_printing = False
             self.cancel_warmup_lock()
             self._cancel_dual_scan_timer()
             self.current_box_scans = {"side1": None, "side2": None}
@@ -4198,28 +4223,29 @@ class OmegaBatchApp:
             self._sync_pause_button_ui()
             self._sync_conveyor_permissive()
 
-            # 1. Update kupon yang belum dicetak menjadi UNUSED di master queue dan GUI
+            # 2. Update kupon yang belum divalidasi menjadi UNUSED di master queue dan GUI
             po_cur = getattr(self, 'selected_po', '')
             batch_cur = getattr(self, 'selected_batch', '')
+
+            unprinted_coupons = []
+            if hasattr(self, 'raw_master_batch_data') and self.raw_master_batch_data:
+                for r in self.raw_master_batch_data[total_judged:]:
+                    c = r.get("Coupon") or r.get("coupon") or r.get("QR") or r.get("Coupon QR")
+                    if c:
+                        unprinted_coupons.append(str(c))
+            elif hasattr(self, 'batch_item_keys') and self.batch_item_keys:
+                for k in self.batch_item_keys[total_judged:]:
+                    if k in self.table_items_data:
+                        c = self.table_items_data[k].get('qr', '')
+                        if c:
+                            unprinted_coupons.append(str(c))
+
             if po_cur and batch_cur:
                 try:
                     self.data_manager.mark_batch_unused(po_cur, batch_cur)
                 except Exception as e:
                     print(f"Error marking batch unused in master queue: {e}")
 
-            for it in unprinted_items:
-                try:
-                    self.tree.item(it, tags=('unused',))
-                    st_unused_txt = tr("st_unused")
-                    self.tree.set(it, "status", st_unused_txt)
-                    if it in self.table_items_data:
-                        self.table_items_data[it]['status'] = st_unused_txt
-                        self.table_items_data[it]['status_key'] = "st_unused"
-                        self.table_items_data[it]['status_args'] = {}
-                except Exception:
-                    pass
-
-            unprinted_coupons = [self.table_items_data[it].get('qr', '') for it in unprinted_items if it in self.table_items_data]
             if unprinted_coupons:
                 try:
                     self.data_manager.remove_unprinted_coupons(unprinted_coupons)
@@ -4228,9 +4254,9 @@ class OmegaBatchApp:
 
             self.waiting_queue.clear()
             self.update_queue_ui()
-            self.log_msg(f"-> [STOP] Batch ditutup. {len(unprinted_items)} kupon ditandai sebagai UNUSED.")
+            self.log_msg(f"-> [STOP] Batch ditutup. {total_unused} kupon ditandai sebagai UNUSED.")
 
-            # 2. Kirim sinyal STOP -> CLR -> RESET|2 ke printer di background thread
+            # 3. Kirim sinyal STOP -> CLR -> RESET|2 ke printer di background thread
             def _do_stop_and_purge():
                 try:
                     self.send_and_read("STOP")
@@ -4243,8 +4269,8 @@ class OmegaBatchApp:
                     self.log_msg(f"-> [PRINTER WARNING] Gagal purge buffer printer: {e}")
             threading.Thread(target=_do_stop_and_purge, daemon=True).start()
 
-            # 3. Simpan laporan riwayat batch dengan jumlah UNUSED
-            self.generate_history_excel(total_unused=len(unprinted_items))
+            # 4. Simpan laporan riwayat batch dengan jumlah UNUSED
+            self.generate_history_excel(total_unused=total_unused)
             self._restore_print_buttons()
 
         else:
@@ -5263,6 +5289,35 @@ class OmegaBatchApp:
                         self.send_and_read("RESET|2")
                     threading.Thread(target=_printer_cleanup, daemon=True).start()
 
+                    # Susun full records mencakup data UNUSED untuk unduhan CSV / laporan batch
+                    full_records = list(records)
+                    if total_unused > 0:
+                        total_judged = len(records)
+                        if hasattr(self, 'raw_master_batch_data') and self.raw_master_batch_data:
+                            for idx, r in enumerate(self.raw_master_batch_data[total_judged:]):
+                                full_records.append({
+                                    "No": total_judged + idx + 1,
+                                    "SKU": str(r.get("SKU", "-")),
+                                    "Coupon QR": str(r.get("Coupon", "-") or r.get("coupon", "-") or r.get("QR", "-") or r.get("Coupon QR", "-")),
+                                    "Material Code": str(r.get("Material", "-")),
+                                    "Status": "UNUSED",
+                                    "Scanner 1": "-",
+                                    "Scanner 2": "-"
+                                })
+                        elif hasattr(self, 'batch_item_keys') and self.batch_item_keys:
+                            for idx, k in enumerate(self.batch_item_keys[total_judged:]):
+                                if k in self.table_items_data:
+                                    row_item = self.table_items_data[k]
+                                    full_records.append({
+                                        "No": total_judged + idx + 1,
+                                        "SKU": str(row_item.get("sku", "-")),
+                                        "Coupon QR": str(row_item.get("qr", "-")),
+                                        "Material Code": str(row_item.get("mat", "-")),
+                                        "Status": "UNUSED",
+                                        "Scanner 1": "-",
+                                        "Scanner 2": "-"
+                                    })
+
                     # Hapus data batch yang selesai dari antrean master (ver5.0)
                     if po_cur and batch_cur:
                         try:
@@ -5279,24 +5334,22 @@ class OmegaBatchApp:
                         total=target_total,
                         ok=self.count_ok,
                         ng=self.count_ng,
+                        unused=total_unused,
                         report_path=msg_or_path,
-                        records=records
+                        records=full_records
                     )
                 else:
                     self.log_msg(f"ERROR Export Excel: {msg_or_path}")
-            try:
-                self.root.after(0, _on_done)
-            except Exception:
-                pass
+            self.schedule_gui_callback(_on_done)
 
         threading.Thread(target=_worker_save, daemon=True).start()
 
-    def show_completion_interactive_dialog(self, po: str, batch: str, total: int, ok: int, ng: int, report_path: str = "", records: list = None):
-        """Menampilkan popup interaktif 'PRODUKSI SELESAI' sesuai spesifikasi Screenshot 4 ver5.0"""
+    def show_completion_interactive_dialog(self, po: str, batch: str, total: int, ok: int, ng: int, unused: int = 0, report_path: str = "", records: list = None):
+        """Menampilkan popup interaktif 'PRODUKSI SELESAI' dengan metrik OK, NG, dan UNUSED (ver5.0)"""
         records = records or []
         dlg = tk.Toplevel(self.root)
         dlg.title(tr("msg_batch_completed_interactive_title"))
-        dlg.geometry("480x240")
+        dlg.geometry("540x310")
         dlg.resizable(False, False)
         dlg.configure(bg="#ffffff")
         dlg.transient(self.root)
@@ -5307,14 +5360,14 @@ class OmegaBatchApp:
 
         try:
             dlg.update_idletasks()
-            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 240
-            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 120
+            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 270
+            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 155
             dlg.geometry(f"+{x}+{y}")
         except Exception:
             pass
 
         # 1. Header Gelap (Dark Banner, flat industrial, no text-based icon)
-        f_hdr = tk.Frame(dlg, bg="#1e293b", padx=16, pady=12)
+        f_hdr = tk.Frame(dlg, bg="#1e293b", padx=18, pady=12)
         f_hdr.pack(fill=tk.X)
         lbl_hdr = tk.Label(
             f_hdr, text=tr("msg_batch_completed_interactive_title"),
@@ -5322,20 +5375,73 @@ class OmegaBatchApp:
         )
         lbl_hdr.pack(anchor="w")
 
-        # 2. Body Text
-        f_body = tk.Frame(dlg, bg="#ffffff", padx=18, pady=16)
+        # 2. Body Area
+        f_body = tk.Frame(dlg, bg="#ffffff", padx=18, pady=12)
         f_body.pack(fill=tk.BOTH, expand=True)
 
-        body_msg = (
-            f"Seluruh {total} produk di batch ini sudah diproses.\n"
-            f"Unduh laporannya, atau lakukan Muat Data Baru untuk batch berikutnya."
-        )
+        meta_txt = f"PO: {po}   |   Batch: {batch}"
+        tk.Label(f_body, text=meta_txt, font=("Segoe UI", 9, "bold"), fg="#475569", bg="#ffffff").pack(anchor="w", pady=(0, 8))
+
+        # 4 KPI Summary Cards: TOTAL, OK, NG, UNUSED
+        f_kpi = tk.Frame(f_body, bg="#ffffff")
+        f_kpi.pack(fill=tk.X, pady=(0, 10))
+
+        # Total Card
+        c_tot = tk.Frame(f_kpi, bg="#f8fafc", relief="flat", highlightthickness=1, highlightbackground="#cbd5e1", padx=8, pady=6)
+        c_tot.pack(side=tk.LEFT, expand=True, fill=tk.BOTH, padx=(0, 4))
+        tk.Label(c_tot, text="TOTAL", font=("Segoe UI", 8, "bold"), fg="#64748b", bg="#f8fafc").pack()
+        tk.Label(c_tot, text=str(total), font=("Segoe UI", 16, "bold"), fg="#1e293b", bg="#f8fafc").pack()
+
+        # OK Card
+        c_ok = tk.Frame(f_kpi, bg="#f0fdf4", relief="flat", highlightthickness=1, highlightbackground="#86efac", padx=8, pady=6)
+        c_ok.pack(side=tk.LEFT, expand=True, fill=tk.BOTH, padx=(2, 4))
+        tk.Label(c_ok, text="OK", font=("Segoe UI", 8, "bold"), fg="#15803d", bg="#f0fdf4").pack()
+        tk.Label(c_ok, text=str(ok), font=("Segoe UI", 16, "bold"), fg="#16a34a", bg="#f0fdf4").pack()
+
+        # NG Card
+        c_ng = tk.Frame(f_kpi, bg="#fef2f2", relief="flat", highlightthickness=1, highlightbackground="#fca5a5", padx=8, pady=6)
+        c_ng.pack(side=tk.LEFT, expand=True, fill=tk.BOTH, padx=(2, 4))
+        tk.Label(c_ng, text="NG", font=("Segoe UI", 8, "bold"), fg="#b91c1c", bg="#fef2f2").pack()
+        tk.Label(c_ng, text=str(ng), font=("Segoe UI", 16, "bold"), fg="#dc2626", bg="#fef2f2").pack()
+
+        # UNUSED Card
+        c_un = tk.Frame(f_kpi, bg="#fffbeb", relief="flat", highlightthickness=1, highlightbackground="#fde68a", padx=8, pady=6)
+        c_un.pack(side=tk.LEFT, expand=True, fill=tk.BOTH, padx=(2, 0))
+        tk.Label(c_un, text="UNUSED", font=("Segoe UI", 8, "bold"), fg="#b45309", bg="#fffbeb").pack()
+        tk.Label(c_un, text=str(unused), font=("Segoe UI", 16, "bold"), fg="#d97706", bg="#fffbeb").pack()
+
+        # Deskripsi pesan
+        if unused > 0:
+            if i18n.get_lang() == "en":
+                body_msg = (
+                    f"Batch process has been stopped and closed.\n"
+                    f"{unused} unvalidated products were marked as UNUSED and recorded into history.\n"
+                    f"Download the report or Load New Batch to continue."
+                )
+            else:
+                body_msg = (
+                    f"Proses batch telah dihentikan dan ditutup.\n"
+                    f"{unused} produk yang belum divalidasi ditandai sebagai UNUSED dan tersimpan di riwayat.\n"
+                    f"Unduh laporannya, atau lakukan Muat Data Baru untuk batch berikutnya."
+                )
+        else:
+            if i18n.get_lang() == "en":
+                body_msg = (
+                    f"All {total} products in this batch have been completely processed.\n"
+                    f"Download the report or Load New Batch for the next production run."
+                )
+            else:
+                body_msg = (
+                    f"Seluruh {total} produk di batch ini sudah selesai diproses.\n"
+                    f"Unduh laporannya, atau lakukan Muat Data Baru untuk batch berikutnya."
+                )
+
         lbl_body = tk.Label(
             f_body, text=body_msg,
             font=("Segoe UI", 9), fg="#334155", bg="#ffffff",
-            justify="left", anchor="w"
+            justify="left", anchor="w", wraplength=490
         )
-        lbl_body.pack(fill=tk.X, pady=(4, 8))
+        lbl_body.pack(fill=tk.X, pady=(2, 4))
 
         # 3. Baris Tombol Aksi
         f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=12, highlightthickness=1, highlightbackground="#e2e8f0")
@@ -5352,7 +5458,9 @@ class OmegaBatchApp:
             )
             if fp:
                 if self.data_manager.export_batch_records_csv(records, fp):
-                    messagebox.showinfo("Sukses", f"Laporan CSV berhasil diunduh ke:\n{fp}", parent=dlg)
+                    title_done = "Sukses" if i18n.get_lang() == "id" else "Success"
+                    msg_done = f"Laporan CSV berhasil diunduh ke:\n{fp}" if i18n.get_lang() == "id" else f"CSV report successfully saved to:\n{fp}"
+                    messagebox.showinfo(title_done, msg_done, parent=dlg)
 
         def _do_load_new_batch():
             dlg.destroy()
@@ -5364,6 +5472,8 @@ class OmegaBatchApp:
             dlg.destroy()
             self.reset_print_screen()
 
+        dlg.protocol("WM_DELETE_WINDOW", _do_close)
+
         btn_dl = ttk.Button(f_btns, text=tr("btn_download_report"), style="Toolbar.TButton", command=_do_download_report)
         btn_dl.pack(side=tk.LEFT, padx=(0, 6))
 
@@ -5372,6 +5482,8 @@ class OmegaBatchApp:
 
         btn_ok = ttk.Button(f_btns, text="OK", style="Primary.TButton", width=10, command=_do_close)
         btn_ok.pack(side=tk.RIGHT)
+
+        self._last_completion_dlg = dlg
 
     def reset_print_screen(self):
         """Membersihkan layar Tab Print QR ke kondisi siap setelah batch selesai atau dibatalkan"""

@@ -420,6 +420,79 @@ class TestVer5UXRefinement(unittest.TestCase):
         finally:
             dlg.destroy()
 
+    @patch("main.messagebox.askyesno", return_value=True)
+    def test_stop_batch_calculates_unused_accurately_and_shows_completion_popup(self, mock_ask):
+        """Verifikasi saat STOP diklik: konfirmasi menghitung sisa UNUSED secara akurat (bukan 0), data tersimpan ke history, dan popup selesai interaktif tampil dengan metrik OK/NG/UNUSED"""
+        mock_dm = MagicMock()
+        mock_dm.save_history_excel.return_value = (True, "C:/dummy/history.xlsx")
+        old_dm = self.app.data_manager
+        self.app.data_manager = mock_dm
+
+        try:
+            # 1. Setup kondisi produksi: 9 produk dimuat, 3 selesai (OK=3, NG=0), tersisa 6
+            self.app.selected_po = "1100001143"
+            self.app.selected_batch = "21272303"
+            self.app.total_valid_print_data = 9
+            self.app.total_load_data = 9
+            self.app.expected_total_judgments = 9
+            self.app.count_ok = 3
+            self.app.count_ng = 0
+            self.app.current_judgments = 3
+            self.app.is_printing = True
+            self.app.stop_requested = False
+            self.app.raw_master_batch_data = [
+                {"SKU": "NK6172", "Coupon": f"CPN_{i}", "Material": "MAT"} for i in range(1, 10)
+            ]
+            self.app.history_records = [
+                {"No": i, "SKU": "NK6172", "Coupon QR": f"CPN_{i}", "Material Code": "MAT", "Status": "OK"}
+                for i in range(1, 4)
+            ]
+
+            # 2. Panggil stop_batch_print
+            self.app.stop_batch_print(skip_confirm=False)
+
+            # 3. Verifikasi popup konfirmasi askyesno menampilkan 6 item (bukan 0 item)
+            mock_ask.assert_called_once()
+            confirm_msg = mock_ask.call_args[0][1]
+            self.assertIn("6", confirm_msg, "Notifikasi STOP harus menghitung 6 item tersisa, bukan 0!")
+            self.assertNotIn("(0 items)", confirm_msg.lower())
+            self.assertNotIn("(0 item)", confirm_msg.lower())
+
+            # 4. Verifikasi aksi backend: tandai unused & hapus kupon yang belum divalidasi
+            mock_dm.mark_batch_unused.assert_called_once_with("1100001143", "21272303")
+            unprinted_expected = [f"CPN_{i}" for i in range(4, 10)]
+            mock_dm.remove_unprinted_coupons.assert_called_once_with(unprinted_expected)
+
+            # 5. Verifikasi save_history_excel dipanggil dengan total_unused=6
+            import time
+            for _ in range(30):
+                self.app.process_pending_gui_callbacks()
+                if getattr(self.app, "_last_completion_dlg", None):
+                    break
+                time.sleep(0.1)
+                self.root.update()
+
+            mock_dm.save_history_excel.assert_called_once()
+            call_kwargs = mock_dm.save_history_excel.call_args[1]
+            self.assertEqual(call_kwargs.get("total_unused"), 6)
+
+            # 6. Verifikasi show_completion_interactive_dialog muncul dengan metrik lengkap
+            dlg = getattr(self.app, "_last_completion_dlg", None)
+            self.assertIsNotNone(dlg, "Popup penyelesaian/penutupan batch harus tampil saat di-STOP")
+
+            # Verifikasi dialog memiliki referensi/nilai metrik
+            dlg.update_idletasks()
+            self.assertTrue(dlg.winfo_exists())
+
+            # Tutup dialog via tombol OK / close
+            dlg.destroy()
+            self.app.reset_print_screen()
+            self.assertEqual(self.app.stat_ok.get(), "0")
+            self.assertFalse(self.app.is_printing)
+
+        finally:
+            self.app.data_manager = old_dm
+
 if __name__ == "__main__":
     suite = unittest.TestLoader().loadTestsFromTestCase(TestVer5UXRefinement)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
