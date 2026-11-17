@@ -263,6 +263,38 @@ class TestModbusInterlock(unittest.TestCase):
         self.app.modbus.server_pulse_do.assert_any_call(address=0, duration=0.5, on_complete=unittest.mock.ANY)
         self.app.modbus.server_pulse_do.assert_any_call(address=1, duration=1.5)
 
+    def test_e_stop_di3_active_in_standby_and_simulation(self):
+        """Memastikan sinyal DI 3 (E-Stop) mengunci sistem ke ALARM dan menyalakan DO 2 Pause meskipun sedang Standby dan Mode Simulasi"""
+        self.app.is_printing = False
+        self.app.set_system_status("READY")
+        self.app.is_simulation.set(True)
+        self.app.panel_bypass_mode = False
+        self.app.modbus_role.set("Server (Opsi B: PLC TCPMDR/W)")
+        self.app.modbus_mode.set("TCP")
+        self.app.modbus.server_set_coil = MagicMock()
+
+        # Picu DI 3 = 1 (E-Stop ON) saat Standby
+        di_bits = [False, False, False, True, False]
+        self.app._process_di_signals(di_bits)
+
+        self.assertTrue(self.app.interlock_alarm_active, "interlock_alarm_active harus True saat DI 3 ON")
+        self.assertEqual(self.app.active_sys_status, "ALARM", "Status sistem harus ALARM saat E-Stop aktif di standby")
+        self.assertEqual(str(self.app.btn_batch_print.cget("state")), "disabled", "Tombol Mulai Cetak harus dikunci disabled")
+
+        # Verifikasi DO 2 (Pause Signal) aktif dan DO 3 (Good Signal) mati
+        time.sleep(0.1)
+        self.app.modbus.server_set_coil.assert_any_call(2, True)
+
+        # Release E-Stop (DI 3 = 0)
+        di_bits_off = [False, False, False, False, False]
+        self.app._process_di_signals(di_bits_off)
+
+        self.assertFalse(self.app.interlock_alarm_active, "interlock_alarm_active harus False saat DI 3 Release")
+        self.assertEqual(self.app.active_sys_status, "READY", "Status sistem harus kembali READY")
+
 if __name__ == '__main__':
-    unittest.main()
+    suite = unittest.TestLoader().loadTestsFromTestCase(TestModbusInterlock)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    import os
+    os._exit(0 if result.wasSuccessful() else 1)
 

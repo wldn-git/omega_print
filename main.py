@@ -4331,6 +4331,15 @@ class OmegaBatchApp:
         if getattr(self, 'is_printing', False):
             return messagebox.showwarning("Sedang Berjalan", "Proses cetak batch sedang berlangsung!")
 
+        if (getattr(self, 'interlock_alarm_active', False) or getattr(self, 'last_stop_btn_state', False)) and not getattr(self, 'panel_bypass_mode', False):
+            return messagebox.showwarning(
+                "Interlock Safety Aktif",
+                "Tidak dapat memulai cetak batch!\n\n"
+                "Sinyal Emergency Stop (DI 3) atau Tombol Stop Panel (DI 4) masih dalam posisi aktif di PLC.\n"
+                "Lepaskan/putar kembali tombol Emergency atau lepaskan tombol Stop fisik terlebih dahulu.",
+                parent=self.root
+            )
+
         all_items = self.tree.get_children()
         if getattr(self, 'batch_item_keys', None):
             items_to_print = list(self.batch_item_keys)
@@ -4627,11 +4636,16 @@ class OmegaBatchApp:
                     getattr(self, 'df', None) is not None 
                     and len(self.tree.get_children()) > 0 
                     and not getattr(self, 'batch_completed', False)
+                    and not getattr(self, 'interlock_alarm_active', False)
+                    and not getattr(self, 'last_stop_btn_state', False)
                 )
                 self.btn_batch_print.config(state="normal" if has_ready else "disabled")
             if hasattr(self, 'btn_stop_print'): self.btn_stop_print.config(state="disabled")
             if hasattr(self, 'btn_pause_print'): self.btn_pause_print.config(text=tr("btn_pause"), state="disabled")
-            self.set_system_status("READY")
+            if not getattr(self, 'interlock_alarm_active', False):
+                self.set_system_status("READY")
+            else:
+                self.set_system_status("ALARM")
         if threading.current_thread() is threading.main_thread():
             _res()
         else:
@@ -6281,9 +6295,13 @@ class OmegaBatchApp:
         is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
 
         if self.check_is_simulation():
-            is_fault = False
-            is_paused = bool(getattr(self, 'pause_requested', False))
-            is_good = bool(desired)
+            is_fault = bool(getattr(self, 'interlock_alarm_active', False))
+            is_paused = bool(
+                getattr(self, 'pause_requested', False) or
+                getattr(self, 'interlock_alarm_active', False) or
+                getattr(self, 'active_sys_status', '') in ('PAUSED', 'DIJEDA', 'ALARM')
+            )
+            is_good = bool(not is_fault and not is_paused and desired)
         else:
             is_sim = False
             try:
@@ -6581,8 +6599,6 @@ class OmegaBatchApp:
 
     def _process_di_signals(self, di_bits):
         """Memproses sinyal digital input (Sensor Scanner, Safety Interlock, Conveyor Feedback, Bypass Panel, Debounce)"""
-        if self.check_is_simulation():
-            return
         # 1. Pengecekan Mode Bypass / Manual Panel PLC (DI 5)
         is_bypass = False
         if len(di_bits) > 5:
@@ -6598,17 +6614,27 @@ class OmegaBatchApp:
 
         # 2. Pengecekan Interlock Safety / Emergency Stop (DI 3)
         # Logika I/O: 1 = E-Stop Aktif (Emergency), 0 = Normal (Standby / Release)
-        is_estop_active = bool(di_bits[3])
-        if is_estop_active and getattr(self, 'is_printing', False) and not self.is_simulation.get():
+        is_estop_active = bool(di_bits[3]) if len(di_bits) > 3 else False
+        if is_estop_active and not is_bypass:
             if not getattr(self, 'interlock_alarm_active', False):
                 self.interlock_alarm_active = True
-                self.log_msg("[ALARM INTERLOCK] E-Stop Aktif / Tekanan Angin Drop (DI 3 ON)! Batch di-PAUSE otomatis & Konveyor STOP.")
-                self.pause_requested = True
-                self._sync_pause_button_ui()
+                if getattr(self, 'is_printing', False):
+                    self.log_msg("[ALARM INTERLOCK] E-Stop Aktif / Tekanan Angin Drop (DI 3 ON)! Batch di-PAUSE otomatis & Konveyor STOP.")
+                    self.pause_requested = True
+                    self._sync_pause_button_ui()
+                else:
+                    self.log_msg("[ALARM INTERLOCK] E-Stop Aktif (DI 3 ON)! Status sistem ALARM & Tombol Mulai Cetak dikunci.")
+                    self.set_system_status("ALARM")
+                    if hasattr(self, 'btn_batch_print'):
+                        self.btn_batch_print.config(state="disabled")
                 self._sync_conveyor_permissive()
         elif not is_estop_active and getattr(self, 'interlock_alarm_active', False):
             self.interlock_alarm_active = False
             self.log_msg("[INTERLOCK PULIH] E-Stop kembali normal / Release (DI 3 OFF).")
+            if not getattr(self, 'is_printing', False):
+                if getattr(self, 'active_sys_status', '') == "ALARM":
+                    self.set_system_status("READY")
+                self._restore_print_buttons()
             self._sync_conveyor_permissive()
 
         # 3. Pengecekan Stop Signal Fisik Panel PLC (DI 4)
@@ -6618,14 +6644,27 @@ class OmegaBatchApp:
             prev_stop_btn = getattr(self, 'last_stop_btn_state', False)
             if is_stop_btn_active and not prev_stop_btn:
                 # Rising edge: tombol stop baru saja ditekan
-                if getattr(self, 'is_printing', False) and not getattr(self, 'pause_requested', False):
-                    self.pause_requested = True
-                    self.log_msg("-> [PANEL FISIK PLC] Tombol STOP ditekan (DI 4 ON)! Sistem di-PAUSE otomatis & Konveyor STOP.")
-                    self._sync_pause_button_ui()
-                    self._sync_conveyor_permissive()
-                elif getattr(self, 'is_printing', False) and getattr(self, 'pause_requested', False):
-                    self.log_msg("-> [PANEL FISIK PLC] Tombol STOP ditekan (Sistem sudah dalam kondisi PAUSE).")
+                if getattr(self, 'is_printing', False):
+                    if not getattr(self, 'pause_requested', False):
+                        self.pause_requested = True
+                        self.log_msg("-> [PANEL FISIK PLC] Tombol STOP ditekan (DI 4 ON)! Sistem di-PAUSE otomatis & Konveyor STOP.")
+                        self._sync_pause_button_ui()
+                        self._sync_conveyor_permissive()
+                    else:
+                        self.log_msg("-> [PANEL FISIK PLC] Tombol STOP ditekan (Sistem sudah dalam kondisi PAUSE).")
+                else:
+                    self.log_msg("-> [PANEL FISIK PLC] Tombol STOP panel ditekan saat Standby (DI 4 ON). Tombol Mulai Cetak dikunci.")
+                    if hasattr(self, 'btn_batch_print'):
+                        self.btn_batch_print.config(state="disabled")
+            elif not is_stop_btn_active and prev_stop_btn:
+                # Falling edge: tombol stop dilepas
+                if not getattr(self, 'is_printing', False) and not getattr(self, 'interlock_alarm_active', False):
+                    self._restore_print_buttons()
             self.last_stop_btn_state = is_stop_btn_active
+
+        # Dalam mode simulasi, abaikan trigger sensor fisik lintasan konveyor (DI 0, 1, 2)
+        if self.check_is_simulation():
+            return
 
         # 4. Deteksi Trailing Edge Sensor Scanner (DI 1: True -> False / "Sudah tidak terdeteksi")
         # Menandakan ekor kardus 60 cm baru saja lepas dari area scanner
