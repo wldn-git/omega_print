@@ -1,5 +1,6 @@
 # data_manager.py
 import os
+import sys
 import time
 import datetime
 import json
@@ -7,7 +8,12 @@ import pandas as pd
 
 class DataManager:
     def __init__(self, base_dir=None, history_dir=None, log_dir=None, data_dir=None):
-        self.base_dir = base_dir if base_dir else os.path.dirname(os.path.abspath(__file__))
+        if base_dir:
+            self.base_dir = base_dir
+        elif getattr(sys, 'frozen', False):
+            self.base_dir = os.path.dirname(os.path.abspath(sys.executable))
+        else:
+            self.base_dir = os.path.dirname(os.path.abspath(__file__))
         self.history_dir = history_dir if history_dir else os.path.join(self.base_dir, "history")
         self.log_dir = log_dir if log_dir else os.path.join(self.base_dir, "logs")
         self.data_dir = data_dir if data_dir else os.path.join(self.base_dir, "data")

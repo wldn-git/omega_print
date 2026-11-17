@@ -6,10 +6,11 @@ import pandas as pd
 from flask import Flask, jsonify, send_from_directory, send_file, Response, request
 
 def get_base_dir():
-    try:
-        return sys._MEIPASS
-    except Exception:
-        return os.path.dirname(os.path.abspath(__file__))
+    if getattr(sys, 'frozen', False):
+        if hasattr(sys, '_MEIPASS') and os.path.exists(os.path.join(sys._MEIPASS, "assets")):
+            return sys._MEIPASS
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
 
 class AnalyticsServer:
     def __init__(self, history_log_file=None, app_status_callback=None, work_order_callback=None, history_csv=None):

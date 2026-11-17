@@ -15,6 +15,7 @@ Features:
 
 import os
 import glob
+import sys
 import time
 import socket
 import threading
@@ -22,7 +23,10 @@ from datetime import datetime
 from PIL import Image, ImageTk, ImageDraw, ImageFont
 
 DEFAULT_KEYENCE_FTP_DIR = r"C:\Users\Public\Documents\KEYENCE\SR-H7W\SRManagementTool\ftp"
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, 'frozen', False):
+    BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FALLBACK_CAPTURE_DIR = os.path.join(BASE_DIR, "data", "ng_captures")
 
 

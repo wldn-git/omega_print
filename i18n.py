@@ -6,6 +6,7 @@ Mendukung pergantian bahasa secara real-time (on-the-fly) di GUI Tkinter, Dialog
 """
 
 import os
+import sys
 import json
 
 TRANSLATIONS = {
@@ -916,7 +917,10 @@ class I18nManager:
         if self._initialized:
             return
         self._initialized = True
-        base_dir = os.path.dirname(os.path.abspath(__file__))
+        if getattr(sys, 'frozen', False):
+            base_dir = os.path.dirname(os.path.abspath(sys.executable))
+        else:
+            base_dir = os.path.dirname(os.path.abspath(__file__))
         self.config_file = os.path.join(base_dir, "data", "config.json")
         self.lang = self._load_lang_from_config()
         self._listeners = []

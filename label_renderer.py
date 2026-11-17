@@ -6,15 +6,18 @@ from PIL import ImageTk, Image, ImageDraw, ImageFont
 
 def get_asset_path(relative_path):
     """Mendapatkan path absolut ke file aset, bekerja baik di development maupun PyInstaller frozen bundle"""
-    try:
-        base_path = sys._MEIPASS
-    except Exception:
-        base_path = os.path.dirname(os.path.abspath(__file__))
-    
-    candidate = os.path.join(base_path, relative_path)
-    if os.path.exists(candidate):
-        return candidate
-    return os.path.abspath(relative_path)
+    candidates = []
+    if hasattr(sys, '_MEIPASS'):
+        candidates.append(os.path.join(sys._MEIPASS, relative_path))
+    if getattr(sys, 'frozen', False):
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)), relative_path))
+    candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), relative_path))
+    candidates.append(os.path.join(os.path.abspath("."), relative_path))
+
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return candidates[0]
 
 class LabelRenderer:
     def __init__(self):
@@ -113,7 +116,8 @@ class LabelRenderer:
         draw.text((mat_cfg['x']+155, mat_cfg['y']), txt_matl, fill="black", font=f_matl)
         draw.text((kupon_cfg['x'], kupon_cfg['y']), txt_qr, fill="black", font=f_kupon)
 
-        output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+        base_dir = os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, 'frozen', False) else os.path.dirname(os.path.abspath(__file__))
+        output_dir = os.path.join(base_dir, "assets")
         os.makedirs(output_dir, exist_ok=True)
         pdf_path = os.path.join(output_dir, f"Test_Print_{txt_sku}.pdf")
         canvas.save(pdf_path, "PDF", resolution=200.0)

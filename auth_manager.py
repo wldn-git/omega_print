@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import hashlib
 import hmac
@@ -12,8 +13,14 @@ class AuthManager:
     Dilengkapi perlindungan brute-force (lockout 5 percobaan gagal) dan perbandingan constant-time.
     """
     def __init__(self, data_dir=None):
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        self.data_dir = data_dir if data_dir else os.path.join(base_dir, "data")
+        if data_dir:
+            self.data_dir = data_dir
+        elif getattr(sys, 'frozen', False):
+            base_dir = os.path.dirname(os.path.abspath(sys.executable))
+            self.data_dir = os.path.join(base_dir, "data")
+        else:
+            base_dir = os.path.dirname(os.path.abspath(__file__))
+            self.data_dir = os.path.join(base_dir, "data")
         os.makedirs(self.data_dir, exist_ok=True)
         self.users_file = os.path.join(self.data_dir, "users.json")
         self.failed_attempts = {} # username -> {'count': int, 'last_failed': float}

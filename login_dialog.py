@@ -6,11 +6,19 @@ from PIL import Image, ImageTk
 from i18n import i18n, tr
 
 def resource_path(relative_path):
-    try:
-        base_path = sys._MEIPASS
-    except Exception:
-        base_path = os.path.abspath(".")
-    return os.path.join(base_path, relative_path)
+    """ Mendapatkan path absolut ke resource, berfungsi untuk dev dan PyInstaller """
+    candidates = []
+    if hasattr(sys, '_MEIPASS'):
+        candidates.append(os.path.join(sys._MEIPASS, relative_path))
+    if getattr(sys, 'frozen', False):
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)), relative_path))
+    candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), relative_path))
+    candidates.append(os.path.join(os.path.abspath("."), relative_path))
+
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return candidates[0]
 
 class LoginDialog:
     """

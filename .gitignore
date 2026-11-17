@@ -12,6 +12,7 @@ ENV/
 build/
 dist/
 Output/
+installer_output/
 *.spec.bak
 
 # Log and data files (Local machine specific)

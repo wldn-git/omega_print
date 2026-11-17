@@ -1,11 +1,11 @@
 [Setup]
-; AppId ini penting untuk update versi di masa depan biar nggak numpuk
-AppId={{SMARTEK-OMEGA-MX-V5-2026}
+; AppId ini penting untuk update versi di masa depan agar tidak tumpang tindih
+AppId={{SMARTEK-OMEGA-MX-V5-2026}}
 
 ; 1. HAK ADMIN (UAC Prompt akan muncul saat installer dibuka)
 PrivilegesRequired=admin
 
-; 2. LICENSE & README (Arahkan ke dalam folder dist)
+; 2. LICENSE & README
 LicenseFile=license.txt
 InfoBeforeFile=readme.txt
 
@@ -17,12 +17,13 @@ AppName=Omega MX Batch & QC System
 AppVersion=5.0
 AppPublisher=PT SMARTEK SISTEM INOVASI
 AppPublisherURL=http://www.smartek.co.id/
-; Install di Program Files
+; Install di Program Files 64-bit
 DefaultDirName={autopf}\Omega_MX_System
 DefaultGroupName=PT SMARTEK
 
-; Ikon & Output (Pastikan nama file ico-nya benar)
+; Ikon & Output Installer
 SetupIconFile=assets\setup_icon.ico
+OutputDir=installer_output
 OutputBaseFilename=Omega_MX_Setup_v5
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -36,17 +37,32 @@ Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Dirs]
-; Izin modifikasi folder agar penyimpanan riwayat (history) dan log sistem berjalan lancar tanpa terhalang proteksi Program Files
+; Izin modifikasi folder agar penyimpanan riwayat (history), data, captures, dan log sistem berjalan lancar tanpa terhalang proteksi Program Files
 Name: "{app}"; Permissions: users-modify
 Name: "{app}\history"; Permissions: users-modify
+Name: "{app}\history\checkpoints"; Permissions: users-modify
 Name: "{app}\logs"; Permissions: users-modify
+Name: "{app}\data"; Permissions: users-modify
+Name: "{app}\data\ng_captures"; Permissions: users-modify
+Name: "{app}\assets"; Permissions: users-modify
 
 [Files]
-; Pastikan path ini mengarah ke folder dist kamu
-Source: "dist\Omega_MX_System\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; 1. Eksekutabel utama & dependensi bawaan PyInstaller
+Source: "dist\Omega_MX_System\Omega_MX_System.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Omega_MX_System\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\Omega_MX_System\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+; 2. Data konfigurasi bawaan (HANYA jika belum ada di PC client agar settingan & user tidak ter-reset saat update)
+Source: "data\config.json"; DestDir: "{app}\data"; Flags: onlyifdoesntexist
+Source: "data\users.json"; DestDir: "{app}\data"; Flags: onlyifdoesntexist
+
+; 3. Berkas Dokumentasi & Lisensi
+Source: "readme.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "license.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Omega MX System"; Filename: "{app}\Omega_MX_System.exe"; WorkingDir: "{app}"; IconFilename: "{app}\assets\omega_icon.ico"
+Name: "{group}\Web Analytics Dashboard"; Filename: "http://localhost:5022"; IconFilename: "{app}\assets\setup_icon.ico"
 Name: "{group}\{cm:UninstallProgram,Omega MX System}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Omega MX System"; Filename: "{app}\Omega_MX_System.exe"; WorkingDir: "{app}"; Tasks: desktopicon; IconFilename: "{app}\assets\omega_icon.ico"
 
@@ -56,12 +72,10 @@ Filename: "{app}\Omega_MX_System.exe"; Description: "{cm:LaunchProgram,Omega MX 
 [Code]
 // LOGIKA VALIDASI SERIAL NUMBER (PASCAL SCRIPT)
 function CheckSerial(Serial: String): Boolean;
-  begin
-  // Tombol 'Next' akan otomatis menyala HANYA jika tulisan di bawah ini sama persis.
-  // Tidak perlu pakai MsgBox agar tidak rewel setiap ngetik 1 huruf.
-  
-    if Serial = 'SMARTEK-2026-OMEGA' then
+begin
+  // Serial Resmi PT SMARTEK SISTEM INOVASI untuk Omega MX V5
+  if Trim(Uppercase(Serial)) = 'SMARTEK-2026-OMEGA' then
     Result := True
-    else
+  else
     Result := False;
-  end;
+end;
