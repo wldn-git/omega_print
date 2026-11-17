@@ -4444,6 +4444,16 @@ class OmegaBatchApp:
             if not self.is_simulation.get():
                 self.send_and_read("STOP")
         else:
+            if getattr(self, 'interlock_alarm_active', False) and not getattr(self, 'panel_bypass_mode', False):
+                self.log_msg("[PERINGATAN] Sinyal Emergency Stop (DI 3) masih aktif di PLC. Lepaskan E-Stop terlebih dahulu sebelum melanjutkan.")
+                messagebox.showwarning(
+                    "Emergency Stop Aktif",
+                    "Tidak dapat melanjutkan batch!\n\n"
+                    "Sinyal Emergency Stop (DI 3) masih dalam posisi aktif di PLC.\n"
+                    "Lepaskan/putar kembali tombol Emergency fisik terlebih dahulu hingga normal (DI 3 = 0).",
+                    parent=self.root
+                )
+                return
             if getattr(self, 'last_stop_btn_state', False) and not self.check_is_simulation():
                 self.log_msg("[PERINGATAN] Tombol Stop fisik di panel PLC masih aktif (DI 4 ON). Lepaskan tombol sebelum melanjutkan.")
                 messagebox.showwarning("Tombol Stop Aktif", "Tombol Stop pada panel PLC masih dalam posisi tertekan!\nLepaskan tombol terlebih dahulu untuk melanjutkan.", parent=self.root)
@@ -4465,8 +4475,12 @@ class OmegaBatchApp:
         def _upd():
             if hasattr(self, 'btn_pause_print'):
                 if getattr(self, 'pause_requested', False):
-                    self.btn_pause_print.config(text=tr("btn_resume"), state="normal")
-                    self.set_system_status("PAUSED")
+                    is_e_stop = getattr(self, 'interlock_alarm_active', False)
+                    self.btn_pause_print.config(
+                        text=tr("btn_resume"),
+                        state="disabled" if is_e_stop else "normal"
+                    )
+                    self.set_system_status("ALARM" if is_e_stop else "PAUSED")
                 else:
                     self.btn_pause_print.config(text=tr("btn_pause"), state="normal" if getattr(self, 'is_printing', False) else "disabled")
                     self.set_system_status("RUNNING" if getattr(self, 'is_printing', False) else "READY")
@@ -4624,11 +4638,16 @@ class OmegaBatchApp:
             if is_active:
                 if hasattr(self, 'btn_batch_print'): self.btn_batch_print.config(state="disabled")
                 if hasattr(self, 'btn_stop_print'): self.btn_stop_print.config(state="normal")
-                if hasattr(self, 'btn_pause_print'): self.btn_pause_print.config(
-                    text=tr("btn_resume") if getattr(self, 'pause_requested', False) else tr("btn_pause"),
-                    state="normal"
-                )
-                self.set_system_status("PAUSED" if getattr(self, 'pause_requested', False) else "RUNNING")
+                if hasattr(self, 'btn_pause_print'):
+                    is_e_stop = getattr(self, 'interlock_alarm_active', False)
+                    self.btn_pause_print.config(
+                        text=tr("btn_resume") if getattr(self, 'pause_requested', False) else tr("btn_pause"),
+                        state="disabled" if (getattr(self, 'pause_requested', False) and is_e_stop) else "normal"
+                    )
+                if getattr(self, 'interlock_alarm_active', False):
+                    self.set_system_status("ALARM")
+                else:
+                    self.set_system_status("PAUSED" if getattr(self, 'pause_requested', False) else "RUNNING")
                 return
 
             if hasattr(self, 'btn_batch_print'):
@@ -6635,6 +6654,8 @@ class OmegaBatchApp:
                 if getattr(self, 'active_sys_status', '') == "ALARM":
                     self.set_system_status("READY")
                 self._restore_print_buttons()
+            else:
+                self._sync_pause_button_ui()
             self._sync_conveyor_permissive()
 
         # 3. Pengecekan Stop Signal Fisik Panel PLC (DI 4)

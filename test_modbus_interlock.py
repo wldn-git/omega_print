@@ -70,7 +70,7 @@ class TestModbusInterlock(unittest.TestCase):
         self.assertFalse(self.app.evaluate_conveyor_permissive())
 
     def test_e_stop_di3_tripped_auto_pauses(self):
-        """Jika DI 3 (E-Stop/Angin) aktif bernilai 1 saat cetak, sistem otomatis PAUSE & matikan izin konveyor (0=Normal, 1=E-Stop)"""
+        """Jika DI 3 (E-Stop/Angin) aktif bernilai 1 saat cetak, sistem otomatis PAUSE, tombol Resume di-disabled, dan baru bisa di-resume setelah DI 3 kembali 0"""
         self.app.is_printing = True
         self.app.pause_requested = False
         self.app.is_simulation.set(False)
@@ -79,15 +79,31 @@ class TestModbusInterlock(unittest.TestCase):
         # DI: [DI0=1, DI1=0, DI2=0, DI3=1 (E-Stop On/Active), DI4=0]
         di_bits = [True, False, False, True, False]
         self.app._process_di_signals(di_bits)
+        self.app.root.update_idletasks()
 
         self.assertTrue(self.app.interlock_alarm_active)
         self.assertTrue(self.app.pause_requested)
         self.assertFalse(self.app.evaluate_conveyor_permissive())
+        self.assertEqual(str(self.app.btn_pause_print.cget("state")), "disabled", "Tombol Resume harus disabled saat E-Stop aktif")
+
+        # Coba paksa resume saat E-Stop masih aktif -> harus diblokir
+        with patch("main.messagebox.showwarning"):
+            self.app.toggle_pause_batch()
+            self.assertTrue(self.app.pause_requested, "Batch tidak boleh di-resume selama E-Stop aktif")
 
         # 2. E-Stop Pulih / Release: DI 3 = False (0)
         di_bits_recovered = [True, False, False, False, False]
         self.app._process_di_signals(di_bits_recovered)
+        self.app.root.update_idletasks()
+
         self.assertFalse(self.app.interlock_alarm_active)
+        self.assertTrue(self.app.pause_requested, "Status tetap dalam kondisi PAUSE menunggu operator klik Resume")
+        self.assertEqual(str(self.app.btn_pause_print.cget("state")), "normal", "Tombol Resume harus aktif kembali setelah E-Stop release")
+
+        # Sekarang operator dapat menekan Resume
+        self.app.is_simulation.set(True) # Hindari cek scanner fisik pada unit test
+        self.app.toggle_pause_batch()
+        self.assertFalse(self.app.pause_requested, "Batch berhasil di-resume setelah E-Stop release")
 
     def test_stop_button_di4_pressed_auto_pauses(self):
         """Ketika tombol STOP fisik panel PLC ditekan (DI 4 = True / HIGH), sistem otomatis PAUSE & izin konveyor mati"""
