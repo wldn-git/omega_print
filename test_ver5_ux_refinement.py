@@ -771,6 +771,52 @@ class TestVer5UXRefinement(unittest.TestCase):
         self.assertIn("grid-template-columns: 2.2fr 1fr", html, "Grid harus memperbesar proporsi kartu tren harian")
         self.assertIn("min-height: 250px", html, "Tinggi canvas grafik harus diperbesar minimal 250px")
 
+    def test_batch_status_running_until_all_qc_judged(self):
+        """Verifikasi bahwa status sistem tetap RUNNING dan tombol PAUSE/STOP tetap aktif meskipun pengiriman ke printer tuntas, hingga seluruh kupon selesai divalidasi QC atau STOP"""
+        self.app.is_simulation.set(True)
+        # 1. Simulasikan batch aktif dengan 5 kupon
+        self.app.is_printing = True
+        self.app.stop_requested = False
+        self.app.pause_requested = False
+        self.app.batch_completed = False
+        self.app.expected_total_judgments = 5
+        self.app.current_judgments = 2 # Baru 2 kardus yang ter-scan
+        from collections import deque
+        self.app.waiting_queue = deque(["item3", "item4", "item5"]) # 3 kardus masih di conveyor
+
+        # Panggil _restore_print_buttons seolah-olah worker socket printer baru selesai kirim buffer
+        self.app._restore_print_buttons()
+        self.app.root.update_idletasks()
+
+        # Sistem harus TETAP RUNNING, tombol START tetap DISABLED, STOP & PAUSE tetap NORMAL
+        self.assertEqual(self.app.active_sys_status, "RUNNING", "Status sistem harus tetap RUNNING selama masih ada kardus di antrean conveyor QC")
+        self.assertEqual(str(self.app.btn_batch_print.cget("state")), "disabled", "Tombol Mulai Cetak harus tetap disabled")
+        self.assertEqual(str(self.app.btn_stop_print.cget("state")), "normal", "Tombol STOP harus tetap aktif untuk kontrol operator")
+        self.assertEqual(str(self.app.btn_pause_print.cget("state")), "normal", "Tombol PAUSE harus tetap aktif untuk kontrol operator")
+
+        # 2. Simulasikan jeda (PAUSE) saat kardus masih di conveyor
+        self.app.toggle_pause_batch()
+        self.assertEqual(self.app.active_sys_status, "PAUSED", "Status sistem harus PAUSED saat dijeda")
+        self.assertEqual(self.app.btn_pause_print.cget("text"), i18n.tr("btn_resume"), "Tombol harus berubah menjadi RESUME")
+
+        # Lanjutkan (RESUME)
+        self.app.toggle_pause_batch()
+        self.assertEqual(self.app.active_sys_status, "RUNNING", "Status sistem harus kembali ke RUNNING setelah resume")
+
+        # 3. Simulasikan seluruh kupon tuntas di-scan
+        self.app.waiting_queue.clear()
+        self.app.current_judgments = 5
+        self.app.batch_completed = True
+        with patch.object(self.app, 'generate_history_excel'):
+            self.app.check_completion()
+            self.app.root.update_idletasks()
+
+        # Sekarang batch tuntas: is_printing False, status READY
+        self.assertFalse(self.app.is_printing, "is_printing harus False setelah batch tuntas")
+        self.assertEqual(self.app.active_sys_status, "READY", "Status sistem harus kembali ke READY setelah batch tuntas")
+        self.assertEqual(str(self.app.btn_stop_print.cget("state")), "disabled", "Tombol STOP harus disabled setelah batch tuntas")
+        self.assertEqual(str(self.app.btn_pause_print.cget("state")), "disabled", "Tombol PAUSE harus disabled setelah batch tuntas")
+
 if __name__ == "__main__":
     suite = unittest.TestLoader().loadTestsFromTestCase(TestVer5UXRefinement)
     result = unittest.TextTestRunner(verbosity=2).run(suite)

@@ -4391,6 +4391,8 @@ class OmegaBatchApp:
 
         self.expected_total_judgments = getattr(self, 'total_valid_print_data', len(items_to_print))
         self.is_printing = True
+        self.is_spooling = True
+        self.batch_completed = False
         self.stop_requested = False
         self.pause_requested = False
         self.consecutive_ng_count = 0
@@ -4499,6 +4501,8 @@ class OmegaBatchApp:
             self.stop_requested = True
             self.pause_requested = False
             self.is_printing = False
+            self.batch_completed = True
+            self.is_spooling = False
             self.cancel_warmup_lock()
             self._cancel_dual_scan_timer()
             self.current_box_scans = {"side1": None, "side2": None}
@@ -4600,10 +4604,32 @@ class OmegaBatchApp:
                 messagebox.showinfo(tr("stop_confirm_title"), msg, parent=self.root)
 
     def _restore_print_buttons(self):
-        """Mengembalikan status tombol print di GUI"""
+        """Mengembalikan status tombol print di GUI saat batch benar-benar selesai atau dibatalkan"""
         def _res():
-            if hasattr(self, 'btn_batch_print'): self.btn_batch_print.config(state="normal")
-            if hasattr(self, 'btn_stop_print'): self.btn_stop_print.config(state="normal")
+            # Jika batch masih aktif (ada kardus di waiting_queue atau inspeksi QC belum tuntas),
+            # pertahankan status RUNNING dan tombol PAUSE/STOP agar operator tetap memegang kendali konveyor!
+            is_active = getattr(self, 'is_printing', False) and not getattr(self, 'stop_requested', False) and not getattr(self, 'batch_completed', False) and (
+                len(getattr(self, 'waiting_queue', [])) > 0 or 
+                getattr(self, 'current_judgments', 0) < getattr(self, 'expected_total_judgments', 0)
+            )
+            if is_active:
+                if hasattr(self, 'btn_batch_print'): self.btn_batch_print.config(state="disabled")
+                if hasattr(self, 'btn_stop_print'): self.btn_stop_print.config(state="normal")
+                if hasattr(self, 'btn_pause_print'): self.btn_pause_print.config(
+                    text=tr("btn_resume") if getattr(self, 'pause_requested', False) else tr("btn_pause"),
+                    state="normal"
+                )
+                self.set_system_status("PAUSED" if getattr(self, 'pause_requested', False) else "RUNNING")
+                return
+
+            if hasattr(self, 'btn_batch_print'):
+                has_ready = bool(
+                    getattr(self, 'df', None) is not None 
+                    and len(self.tree.get_children()) > 0 
+                    and not getattr(self, 'batch_completed', False)
+                )
+                self.btn_batch_print.config(state="normal" if has_ready else "disabled")
+            if hasattr(self, 'btn_stop_print'): self.btn_stop_print.config(state="disabled")
             if hasattr(self, 'btn_pause_print'): self.btn_pause_print.config(text=tr("btn_pause"), state="disabled")
             self.set_system_status("READY")
         if threading.current_thread() is threading.main_thread():
@@ -4806,8 +4832,18 @@ class OmegaBatchApp:
         except Exception as e:
             self.log_msg(f"ERROR saat proses cetak batch: {e}")
         finally:
-            self.is_printing = False
-            self.pause_requested = False
+            self.is_spooling = False
+            # Jika kardus masih berjalan di konveyor / dalam antrean QC dan belum di-stop:
+            # Batch TETAP AKTIF (is_printing = True, status = RUNNING), tombol STOP dan PAUSE tetap aktif!
+            is_still_inspecting = not getattr(self, 'stop_requested', False) and not getattr(self, 'batch_completed', False) and (
+                len(getattr(self, 'waiting_queue', [])) > 0 or 
+                getattr(self, 'current_judgments', 0) < getattr(self, 'expected_total_judgments', 0)
+            )
+            if not is_still_inspecting:
+                self.is_printing = False
+                self.pause_requested = False
+            else:
+                self.log_msg("-> Seluruh antrean data terkirim ke printer. Batch tetap AKTIF (RUNNING) menunggu proses Scan/QC konveyor...")
             try:
                 self.root.after(0, self._restore_print_buttons)
             except Exception:
@@ -5205,7 +5241,10 @@ class OmegaBatchApp:
         """Mengevaluasi hasil inspeksi QC dan memutuskan OK atau Rejector Solenoid"""
         if not self.waiting_queue: return
         self._cancel_dual_scan_timer()
-        item_id = self.waiting_queue.popleft()
+        if hasattr(self.waiting_queue, 'popleft'):
+            item_id = self.waiting_queue.popleft()
+        else:
+            item_id = self.waiting_queue.pop(0)
         self.current_box_scans = {"side1": None, "side2": None} # Reset buffer jika ada sisa
         row_data = self.table_items_data.get(item_id)
         if row_data:
@@ -5501,7 +5540,10 @@ class OmegaBatchApp:
     def check_completion(self):
         if self.batch_completed and len(self.waiting_queue) == 0:
             self.log_msg("=== BATCH PRODUKSI SELESAI ===")
+            self.is_printing = False
+            self.pause_requested = False
             self.generate_history_excel(total_unused=0)
+            self._restore_print_buttons()
 
     # ==========================================
     # 7. EXPORT EXCEL HISTORY & SMART FOLDER
@@ -5797,7 +5839,7 @@ class OmegaBatchApp:
         self.active_batch_items = []
         self.batch_item_keys = []
         self.history_records.clear()
-        self.waiting_queue.clear()
+        self.waiting_queue = deque()
         self.table_items_data.clear()
 
         if hasattr(self, 'tree'):
@@ -5838,6 +5880,16 @@ class OmegaBatchApp:
             self.btn_init_batch.config(state="disabled")
         if hasattr(self, 'btn_batch_print'):
             self.btn_batch_print.config(state="disabled")
+        if hasattr(self, 'btn_stop_print'):
+            self.btn_stop_print.config(state="disabled")
+        if hasattr(self, 'btn_pause_print'):
+            self.btn_pause_print.config(text=tr("btn_pause"), state="disabled")
+
+        self.is_printing = False
+        self.is_spooling = False
+        self.stop_requested = False
+        self.pause_requested = False
+        self.batch_completed = True
 
         if hasattr(self, 'lbl_batch_info_chip'):
             self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
