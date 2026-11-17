@@ -113,6 +113,7 @@ class NGImageManager:
         self.incoming_dir = os.path.join(self.archive_dir, "incoming")
         self.fallback_dir = self.archive_dir  # Kompatibilitas mundur
         self._ensure_directories()
+        self.cleanup_old_captures(max_age_days=60)
         self.last_ng_image_path = None
         self.last_ng_meta = {}
         self.on_image_received = on_image_received
@@ -273,6 +274,10 @@ class NGImageManager:
                 output_path = os.path.join(self.archive_dir, filename)
 
             img.save(output_path, "JPEG", quality=90)
+            try:
+                self.cleanup_old_captures(max_age_days=60)
+            except Exception:
+                pass
             return output_path
         except Exception as e:
             print(f"[NG WATERMARK ERROR] {e}")
@@ -341,6 +346,32 @@ class NGImageManager:
                             os.remove(f)
                     except Exception:
                         pass
+
+    def cleanup_old_captures(self, max_age_days=60):
+        """
+        Membersihkan / menghapus file gambar tangkapan NG lama di folder arsip (data/ng_captures)
+        yang telah berusia melebihi max_age_days (default 60 hari) agar media penyimpanan tidak penuh atau berat.
+        """
+        if not self.archive_dir or not os.path.exists(self.archive_dir):
+            return 0
+        now = time.time()
+        cutoff_seconds = max_age_days * 86400
+        valid_extensions = ("*.jpg", "*.jpeg", "*.png", "*.bmp")
+        deleted_count = 0
+        try:
+            for ext in valid_extensions:
+                pattern = os.path.join(self.archive_dir, ext)
+                for f in glob.glob(pattern):
+                    try:
+                        mtime = os.path.getmtime(f)
+                        if (now - mtime) > cutoff_seconds:
+                            os.remove(f)
+                            deleted_count += 1
+                    except Exception:
+                        pass
+        except Exception as e:
+            print(f"[NG CAPTURES CLEANUP ERROR] {e}")
+        return deleted_count
 
     def get_thumbnail_pil(self, image_path, target_width=250, target_height=140):
         """

@@ -47,6 +47,7 @@ TRANSLATIONS = {
 
         # --- Tab Upload File (Data Master) ---
         "lbl_upload_title": "MANAJEMEN DATA MASTER & ANTREAN UPLOAD",
+        "lbl_upload_sub": "Unggah berkas Excel/CSV untuk antrean master, otomatis deduplikasi, dan validasi sebelum cetak.",
         "btn_select_files": "Pilih Berkas (Excel / CSV)",
         "btn_choose_folder": "Cari di Folder",
         "btn_download_template": "Unduh Template Excel",
@@ -489,6 +490,7 @@ TRANSLATIONS = {
 
         # --- Tab Upload File (Data Master) ---
         "lbl_upload_title": "MASTER DATA & UPLOAD QUEUE MANAGEMENT",
+        "lbl_upload_sub": "Upload Excel/CSV files for master queue, automatic deduplication, and pre-print validation.",
         "btn_select_files": "Select Files (Excel / CSV)",
         "btn_choose_folder": "Browse Folder",
         "btn_download_template": "Download Excel Template",

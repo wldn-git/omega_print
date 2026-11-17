@@ -793,21 +793,21 @@ class AnalyticsServer:
 
         .charts-row {
             display: grid;
-            grid-template-columns: 1.5fr 1fr;
-            gap: 10px;
+            grid-template-columns: 2.2fr 1fr;
+            gap: 12px;
         }
 
         .chart-box-clean {
             background: #ffffff;
             border: 1px solid var(--border);
             border-radius: 4px;
-            padding: 10px 12px;
+            padding: 12px 14px;
             display: flex;
             flex-direction: column;
         }
 
         .chart-title-sm {
-            font-size: 0.76rem;
+            font-size: 0.8rem;
             font-weight: 700;
             color: var(--text-title);
             margin-bottom: 8px;
@@ -816,8 +816,9 @@ class AnalyticsServer:
         .chart-canvas-wrap {
             position: relative;
             flex: 1;
-            min-height: 130px;
-            max-height: 150px;
+            min-height: 250px;
+            height: 270px;
+            max-height: 320px;
         }
 
         /* Kotak Tabel */
@@ -1297,6 +1298,10 @@ class AnalyticsServer:
                 trCustom: "Tren Produksi Harian ({s} s/d {e})",
                 noData: "Tidak Ada Data",
                 volLabel: "Volume Cetak",
+                labelTotalData: "Total Data",
+                labelTotalOk: "Total OK",
+                labelTotalNg: "Total NG",
+                labelTotalUnused: "Total Unused",
                 emptyHist: "Belum ada riwayat batch produksi tercatat.",
                 emptyRange: "Tidak ada riwayat batch produksi pada rentang tanggal ini.",
                 ngSuffix: "Afkir"
@@ -1379,6 +1384,10 @@ class AnalyticsServer:
                 trCustom: "Daily Production Trend ({s} to {e})",
                 noData: "No Data",
                 volLabel: "Print Volume",
+                labelTotalData: "Total Data",
+                labelTotalOk: "Total OK",
+                labelTotalNg: "Total NG",
+                labelTotalUnused: "Total Unused",
                 emptyHist: "No production batch history recorded yet.",
                 emptyRange: "No production batch history in this date range.",
                 ngSuffix: "NG"
@@ -1810,31 +1819,109 @@ class AnalyticsServer:
             document.getElementById('total_batch').innerText = filtered.length.toLocaleString();
             document.getElementById('record_count').innerText = `${filtered.length} Batch`;
 
-            // Grafik Garis Tren Harian Terfilter (Diurutkan Kronologis)
+            // Grafik Garis Tren Harian Terfilter Multiline (Total Data, Total OK, Total NG, Total Unused)
             const dates = [...new Set(filtered.map(i => (i.Waktu_Selesai || "").split(' ')[0]).filter(Boolean))].sort();
-            const volData = dates.map(d => filtered.filter(i => (i.Waktu_Selesai || "").startsWith(d)).reduce((s, i) => s + (parseInt(i.Total_Print) || 0), 0));
+
+            const totalDataArr = dates.map(d => filtered.filter(i => (i.Waktu_Selesai || "").startsWith(d)).reduce((s, i) => {
+                const td = parseInt(i.Total_Data);
+                if (!isNaN(td)) return s + td;
+                return s + (parseInt(i.Total_Print) || 0);
+            }, 0));
+
+            const totalOkArr = dates.map(d => filtered.filter(i => (i.Waktu_Selesai || "").startsWith(d)).reduce((s, i) => {
+                if (i.Total_OK !== undefined && i.Total_OK !== "" && !isNaN(parseInt(i.Total_OK))) {
+                    return s + parseInt(i.Total_OK);
+                }
+                const tp = parseInt(i.Total_Print) || 0;
+                const ng = parseInt(i.Total_NG) || 0;
+                return s + Math.max(0, tp - ng);
+            }, 0));
+
+            const totalNgArr = dates.map(d => filtered.filter(i => (i.Waktu_Selesai || "").startsWith(d)).reduce((s, i) => {
+                return s + (parseInt(i.Total_NG) || 0);
+            }, 0));
+
+            const totalUnusedArr = dates.map(d => filtered.filter(i => (i.Waktu_Selesai || "").startsWith(d)).reduce((s, i) => {
+                if (i.Total_Unused !== undefined && i.Total_Unused !== "" && !isNaN(parseInt(i.Total_Unused))) {
+                    return s + parseInt(i.Total_Unused);
+                }
+                const td = parseInt(i.Total_Data) || 0;
+                const tp = parseInt(i.Total_Print) || 0;
+                return s + Math.max(0, td - tp);
+            }, 0));
 
             if (lineChartInstance) lineChartInstance.destroy();
             lineChartInstance = new Chart(document.getElementById('chartLine'), {
                 type: 'line',
                 data: {
                     labels: dates.length ? dates : [wtr('noData')],
-                    datasets: [{
-                        label: wtr('volLabel'),
-                        data: volData.length ? volData : [0],
-                        borderColor: '#0284c7',
-                        backgroundColor: 'rgba(2, 132, 199, 0.08)',
-                        tension: 0.25,
-                        fill: true,
-                        borderWidth: 2,
-                        pointBackgroundColor: '#0284c7',
-                        pointRadius: 3
-                    }]
+                    datasets: [
+                        {
+                            label: wtr('labelTotalData'),
+                            data: totalDataArr.length ? totalDataArr : [0],
+                            borderColor: '#2563eb', // Biru
+                            backgroundColor: 'rgba(37, 99, 235, 0.08)',
+                            tension: 0.25,
+                            fill: false,
+                            borderWidth: 2,
+                            pointBackgroundColor: '#2563eb',
+                            pointRadius: 3
+                        },
+                        {
+                            label: wtr('labelTotalOk'),
+                            data: totalOkArr.length ? totalOkArr : [0],
+                            borderColor: '#16a34a', // Hijau
+                            backgroundColor: 'rgba(22, 163, 74, 0.08)',
+                            tension: 0.25,
+                            fill: false,
+                            borderWidth: 2,
+                            pointBackgroundColor: '#16a34a',
+                            pointRadius: 3
+                        },
+                        {
+                            label: wtr('labelTotalNg'),
+                            data: totalNgArr.length ? totalNgArr : [0],
+                            borderColor: '#dc2626', // Merah
+                            backgroundColor: 'rgba(220, 38, 38, 0.08)',
+                            tension: 0.25,
+                            fill: false,
+                            borderWidth: 2,
+                            pointBackgroundColor: '#dc2626',
+                            pointRadius: 3
+                        },
+                        {
+                            label: wtr('labelTotalUnused'),
+                            data: totalUnusedArr.length ? totalUnusedArr : [0],
+                            borderColor: '#94a3b8', // Abu-abu
+                            backgroundColor: 'rgba(148, 163, 184, 0.08)',
+                            tension: 0.25,
+                            fill: false,
+                            borderWidth: 2,
+                            pointBackgroundColor: '#94a3b8',
+                            pointRadius: 3
+                        }
+                    ]
                 },
                 options: { 
                     responsive: true, 
                     maintainAspectRatio: false,
-                    plugins: { legend: { display: false } },
+                    interaction: {
+                        mode: 'index',
+                        intersect: false
+                    },
+                    plugins: { 
+                        legend: { 
+                            display: true,
+                            position: 'top',
+                            align: 'end',
+                            labels: {
+                                boxWidth: 10,
+                                boxHeight: 10,
+                                font: { size: 10, weight: '600' },
+                                padding: 8
+                            }
+                        } 
+                    },
                     scales: {
                         y: { grid: { color: '#f1f5f9' }, ticks: { font: { size: 10 } } },
                         x: { grid: { display: false }, ticks: { font: { size: 10 } } }

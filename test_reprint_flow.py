@@ -80,19 +80,20 @@ class TestReprintFlow(unittest.TestCase):
         self.assertTrue(os.path.exists(test_file))
 
         try:
-            # Upload pertama: harus berhasil 2 item sah
-            self.app.data_manager.clear_master_items()
-            res1 = self.app.data_manager.upload_and_clean_files([test_file])
-            self.assertEqual(res1["total_loaded"], 2)
-            self.assertEqual(res1["valid_count"], 2)
-            self.assertEqual(res1["invalid_count"], 0)
+            with patch.object(self.app.data_manager, 'get_coupons_in_last_days', return_value={}):
+                # Upload pertama: harus berhasil 2 item sah
+                self.app.data_manager.clear_master_items()
+                res1 = self.app.data_manager.upload_and_clean_files([test_file])
+                self.assertEqual(res1["total_loaded"], 2)
+                self.assertEqual(res1["valid_count"], 2)
+                self.assertEqual(res1["invalid_count"], 0)
 
-            # Upload kedua: kupon yang sama harus ditolak sebagai duplikat master queue
-            res2 = self.app.data_manager.upload_and_clean_files([test_file])
-            self.assertEqual(res2["total_loaded"], 2)
-            self.assertEqual(res2["valid_count"], 0)
-            self.assertEqual(res2["invalid_count"], 2)
-            self.assertIn("antrean master", res2["rejected_rows"][0]["Reason"])
+                # Upload kedua: kupon yang sama harus ditolak sebagai duplikat master queue
+                res2 = self.app.data_manager.upload_and_clean_files([test_file])
+                self.assertEqual(res2["total_loaded"], 2)
+                self.assertEqual(res2["valid_count"], 0)
+                self.assertEqual(res2["invalid_count"], 2)
+                self.assertIn("antrean master", res2["rejected_rows"][0]["Reason"])
 
             # Verifikasi query master queue
             pos = self.app.data_manager.get_available_pos()

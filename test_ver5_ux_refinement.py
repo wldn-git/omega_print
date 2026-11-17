@@ -698,6 +698,79 @@ class TestVer5UXRefinement(unittest.TestCase):
         res = show_minimal_modal_dialog("Konfirmasi Uji", "Apakah pengujian dialog minimalis berhasil?", dialog_type="askyesno", parent=self.app.root)
         self.assertIsNotNone(res)
 
+    def test_ng_captures_60_day_cleanup(self):
+        """Verifikasi pembersihan otomatis file tangkapan gambar NG yang berusia lebih dari 60 hari"""
+        import tempfile
+        import os
+        import time
+        from ng_image_manager import NGImageManager
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            mgr = NGImageManager(fallback_dir=tmp_dir)
+            
+            # Buat file gambar lama (65 hari yang lalu)
+            old_file = os.path.join(tmp_dir, "ng_old_box1.jpg")
+            with open(old_file, "wb") as f:
+                f.write(b"old image data")
+            past_time = time.time() - (65 * 86400)
+            os.utime(old_file, (past_time, past_time))
+
+            # Buat file gambar baru (5 hari yang lalu)
+            new_file = os.path.join(tmp_dir, "ng_new_box2.jpg")
+            with open(new_file, "wb") as f:
+                f.write(b"new image data")
+            recent_time = time.time() - (5 * 86400)
+            os.utime(new_file, (recent_time, recent_time))
+
+            # Jalankan pembersihan retensi 60 hari
+            deleted = mgr.cleanup_old_captures(max_age_days=60)
+            self.assertEqual(deleted, 1, "Harus menghapus tepat 1 file lama (>60 hari)")
+            self.assertFalse(os.path.exists(old_file), "File berusia 65 hari harus dihapus")
+            self.assertTrue(os.path.exists(new_file), "File baru berusia 5 hari harus tetap ada")
+
+    def test_bilingual_ui_switching_ver5(self):
+        """Verifikasi adaptasi dwibahasa (Bilingual UI) ver5.0 pada Tab Upload, Cetak QR, dan status filter"""
+        # Uji Bahasa Indonesia
+        self.app.apply_language("id")
+        self.assertIn("antrean master", self.app.lbl_upload_sub.cget("text").lower())
+        self.assertIn("SEMUA", list(self.app.cb_upload_filter_status['values']))
+        self.assertEqual(self.app.btn_filter_all.cget("text"), "SEMUA")
+        self.assertEqual(self.app.lbl_proc_title.cget("text"), "SEDANG DIPROSES")
+        self.assertEqual(self.app.lbl_table_terakhir.cget("text"), "TERAKHIR (PRODUK SELESAI)")
+
+        # Uji Bahasa Inggris
+        self.app.apply_language("en")
+        self.assertIn("master queue", self.app.lbl_upload_sub.cget("text").lower())
+        self.assertIn("ALL", list(self.app.cb_upload_filter_status['values']))
+        self.assertEqual(self.app.btn_filter_all.cget("text"), "ALL")
+        self.assertEqual(self.app.lbl_proc_title.cget("text"), "CURRENTLY PROCESSING")
+        self.assertEqual(self.app.lbl_table_terakhir.cget("text"), "RECENT (FINISHED PRODUCTS)")
+
+        # Kembalikan ke Bahasa Indonesia
+        self.app.apply_language("id")
+
+    def test_web_analytics_multiline_trend_and_sizing(self):
+        """Verifikasi Web Analytics: Daily Production Trend multiline (Total Data, OK, NG, Unused) & perbesaran card"""
+        from analytics_server import AnalyticsServer
+        server = AnalyticsServer()
+        html = server.get_html_template()
+
+        # Verifikasi 4 seri multiline dengan warna yang sesuai
+        self.assertIn("labelTotalData", html, "Label Total Data harus ada di i18n web analytics")
+        self.assertIn("labelTotalOk", html, "Label Total OK harus ada di i18n web analytics")
+        self.assertIn("labelTotalNg", html, "Label Total NG harus ada di i18n web analytics")
+        self.assertIn("labelTotalUnused", html, "Label Total Unused harus ada di i18n web analytics")
+
+        # Warna: Biru (#2563eb), Hijau (#16a34a), Merah (#dc2626), Abu-abu (#94a3b8)
+        self.assertIn("#2563eb", html, "Total Data harus berwarna biru (#2563eb)")
+        self.assertIn("#16a34a", html, "Total OK harus berwarna hijau (#16a34a)")
+        self.assertIn("#dc2626", html, "Total NG harus berwarna merah (#dc2626)")
+        self.assertIn("#94a3b8", html, "Total Unused harus berwarna abu-abu (#94a3b8)")
+
+        # Verifikasi perbesaran ukuran card trend
+        self.assertIn("grid-template-columns: 2.2fr 1fr", html, "Grid harus memperbesar proporsi kartu tren harian")
+        self.assertIn("min-height: 250px", html, "Tinggi canvas grafik harus diperbesar minimal 250px")
+
 if __name__ == "__main__":
     suite = unittest.TestLoader().loadTestsFromTestCase(TestVer5UXRefinement)
     result = unittest.TextTestRunner(verbosity=2).run(suite)

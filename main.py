@@ -344,8 +344,10 @@ class OmegaBatchApp:
         self.root.configure(bg="#f1f5f9")
         self.setup_styles()
         
-        # Bersihkan log tua saat aplikasi jalan
+        # Bersihkan log tua & gambar NG tua (>60 hari) saat aplikasi jalan
         self.data_manager.cleanup_old_logs()
+        if hasattr(self, 'ng_image_manager') and self.ng_image_manager:
+            threading.Thread(target=lambda: self.ng_image_manager.cleanup_old_captures(60), daemon=True).start()
         
         # Ambil path dari Data Manager agar fungsi text log & web analytics di main.py tetap jalan
         self.history_dir = self.data_manager.history_dir
@@ -1543,9 +1545,9 @@ class OmegaBatchApp:
         self.lbl_upload_hdr = tk.Label(f_top, text=tr("lbl_upload_title"), font=("Segoe UI", 11, "bold"), fg="#0f172a", bg="#ffffff")
         self.lbl_upload_hdr.pack(anchor="w")
 
-        lbl_sub = tk.Label(f_top, text="Unggah berkas Excel/CSV untuk antrean master, otomatis deduplikasi, dan validasi sebelum cetak.",
-                           font=("Segoe UI", 8), fg="#64748b", bg="#ffffff")
-        lbl_sub.pack(anchor="w", pady=(2, 6))
+        self.lbl_upload_sub = tk.Label(f_top, text=tr("lbl_upload_sub"),
+                                       font=("Segoe UI", 8), fg="#64748b", bg="#ffffff")
+        self.lbl_upload_sub.pack(anchor="w", pady=(2, 6))
 
         # Action Buttons
         f_actions = tk.Frame(f_top, bg="#ffffff")
@@ -1603,8 +1605,9 @@ class OmegaBatchApp:
 
         self.lbl_flt_status = tk.Label(f_filter, text=tr("lbl_filter_status"), font=("Segoe UI", 8, "bold"), fg="#334155", bg="#ffffff")
         self.lbl_flt_status.pack(side=tk.LEFT, padx=(0, 4))
-        self.cb_upload_filter_status = ttk.Combobox(f_filter, values=["SEMUA", "READY", "OK", "NG", "UNUSED"], state="readonly", width=10)
-        self.cb_upload_filter_status.set("SEMUA")
+        all_txt = "ALL" if i18n.get_lang() == "en" else "SEMUA"
+        self.cb_upload_filter_status = ttk.Combobox(f_filter, values=[all_txt, "READY", "OK", "NG", "UNUSED"], state="readonly", width=10)
+        self.cb_upload_filter_status.set(all_txt)
         self.cb_upload_filter_status.pack(side=tk.LEFT, padx=(0, 10))
         self.cb_upload_filter_status.bind("<<ComboboxSelected>>", self.on_upload_filter_changed)
 
@@ -1663,23 +1666,24 @@ class OmegaBatchApp:
         """Memperbarui daftar pilihan filter PO dan Batch di Tab Upload"""
         if not hasattr(self, 'cb_upload_filter_po') or not hasattr(self, 'cb_upload_filter_batch'):
             return
+        all_lbl = "ALL" if i18n.get_lang() == "en" else "SEMUA"
         pos = self.data_manager.get_available_pos()
         cur_po = self.cb_upload_filter_po.get()
-        self.cb_upload_filter_po['values'] = ["SEMUA"] + pos
-        if cur_po in (["SEMUA"] + pos):
+        self.cb_upload_filter_po['values'] = [all_lbl] + pos
+        if cur_po in pos:
             self.cb_upload_filter_po.set(cur_po)
         else:
-            self.cb_upload_filter_po.set("SEMUA")
+            self.cb_upload_filter_po.set(all_lbl)
 
         cur_po_filter = self.cb_upload_filter_po.get()
-        po_param = None if cur_po_filter in ("SEMUA", "") else cur_po_filter
+        po_param = None if cur_po_filter in ("SEMUA", "ALL", "") else cur_po_filter
         batches = self.data_manager.get_available_batches(po=po_param)
         cur_batch = self.cb_upload_filter_batch.get()
-        self.cb_upload_filter_batch['values'] = ["SEMUA"] + batches
-        if cur_batch in (["SEMUA"] + batches):
+        self.cb_upload_filter_batch['values'] = [all_lbl] + batches
+        if cur_batch in batches:
             self.cb_upload_filter_batch.set(cur_batch)
         else:
-            self.cb_upload_filter_batch.set("SEMUA")
+            self.cb_upload_filter_batch.set(all_lbl)
 
     def on_upload_filter_changed(self, event=None):
         """Handler saat filter PO, Batch, atau Status diubah di Tab Upload"""
@@ -4466,11 +4470,18 @@ class OmegaBatchApp:
                 total_target = len(self.raw_master_batch_data)
             if total_target == 0 and hasattr(self, 'batch_item_keys') and self.batch_item_keys:
                 total_target = len(self.batch_item_keys)
+            if total_target == 0 and hasattr(self, 'tree') and self.tree.get_children():
+                total_target = len(self.tree.get_children())
+            if total_target == 0 and hasattr(self, 'waiting_queue') and self.waiting_queue:
+                total_target = len(self.waiting_queue) + getattr(self, 'count_ok', 0) + getattr(self, 'count_ng', 0)
 
             total_ok = getattr(self, 'count_ok', 0)
             total_ng = getattr(self, 'count_ng', 0)
-            total_judged = max(total_ok + total_ng, getattr(self, 'current_judgments', 0), len(self.history_records))
-            total_unused = max(0, total_target - total_judged)
+            tree_ok = len(self.tree.tag_has('ok')) if hasattr(self, 'tree') else 0
+            tree_ng = len(self.tree.tag_has('ng')) if hasattr(self, 'tree') else 0
+            total_judged = max(total_ok + total_ng, tree_ok + tree_ng, getattr(self, 'current_judgments', 0), len(self.history_records))
+            queue_len = len(self.waiting_queue) if hasattr(self, 'waiting_queue') else 0
+            total_unused = max(queue_len, max(0, total_target - total_judged))
 
             msg = tr("confirm_stop_batch_body", count=total_unused)
             if not skip_confirm:
@@ -4516,9 +4527,13 @@ class OmegaBatchApp:
             # Catatan ver5.0: Kupon UNUSED TIDAK dihapus dari database index kupon (remove_unprinted_coupons).
             # Kupon UNUSED diperlakukan sama seperti OK dan NG (hangus, kena proteksi duplikasi, dan tercatat di laporan).
 
+            unused_str = tr("st_unused")
             for it in list(self.waiting_queue):
                 try:
+                    self.tree.set(it, "status", unused_str)
                     self.tree.item(it, tags=('unused',))
+                    if hasattr(self, 'table_items_data') and it in self.table_items_data:
+                        self.table_items_data[it]['status'] = unused_str
                 except Exception:
                     pass
 
@@ -7401,6 +7416,7 @@ class OmegaBatchApp:
 
             # Tab Upload File
             if hasattr(self, 'lbl_upload_hdr'): self.lbl_upload_hdr.config(text=tr("lbl_upload_title"))
+            if hasattr(self, 'lbl_upload_sub'): self.lbl_upload_sub.config(text=tr("lbl_upload_sub"))
             if hasattr(self, 'btn_upload_files'): self.btn_upload_files.config(text=tr("btn_select_files"))
             if hasattr(self, 'btn_upload_folder'): self.btn_upload_folder.config(text=tr("btn_choose_folder"))
             if hasattr(self, 'btn_upload_template'): self.btn_upload_template.config(text=tr("btn_download_template"))
@@ -7412,6 +7428,15 @@ class OmegaBatchApp:
             if hasattr(self, 'lbl_flt_po'): self.lbl_flt_po.config(text=tr("lbl_filter_po"))
             if hasattr(self, 'lbl_flt_batch'): self.lbl_flt_batch.config(text=tr("lbl_filter_batch"))
             if hasattr(self, 'lbl_flt_status'): self.lbl_flt_status.config(text=tr("lbl_filter_status"))
+
+            all_txt = "ALL" if i18n.get_lang() == "en" else "SEMUA"
+            if hasattr(self, 'cb_upload_filter_status'):
+                cur_st = self.cb_upload_filter_status.get()
+                self.cb_upload_filter_status['values'] = [all_txt, "READY", "OK", "NG", "UNUSED"]
+                if cur_st in ("SEMUA", "ALL"):
+                    self.cb_upload_filter_status.set(all_txt)
+            self.populate_upload_filter_combos()
+
             if hasattr(self, 'tree_master'):
                 self.tree_master.heading("id", text=tr("col_upload_id"))
                 self.tree_master.heading("time", text=tr("col_upload_time"))
@@ -7430,6 +7455,12 @@ class OmegaBatchApp:
             if hasattr(self, 'btn_refresh_po_batch'): self.btn_refresh_po_batch.config(text=tr("btn_refresh"))
             if hasattr(self, 'btn_init_batch'): self.btn_init_batch.config(text=tr("btn_init_batch"))
             if hasattr(self, 'lbl_proc_title'): self.lbl_proc_title.config(text="SEDANG DIPROSES" if i18n.get_lang() == "id" else "CURRENTLY PROCESSING")
+            if hasattr(self, 'lbl_active_status_pill'):
+                cur_pill = self.lbl_active_status_pill.cget("text")
+                if cur_pill in ("MENUNGGU", "WAITING"):
+                    self.lbl_active_status_pill.config(text=tr("status_waiting"))
+                elif cur_pill in ("SEDANG CETAK", "PRINTING"):
+                    self.lbl_active_status_pill.config(text=tr("status_printing"))
             if hasattr(self, 'lbl_table_terakhir'): self.lbl_table_terakhir.config(text="TERAKHIR (PRODUK SELESAI)" if i18n.get_lang() == "id" else "RECENT (FINISHED PRODUCTS)")
             if hasattr(self, 'btn_filter_all'): self.btn_filter_all.config(text=tr("btn_filter_all"))
             if hasattr(self, 'btn_filter_ok'): self.btn_filter_ok.config(text=tr("btn_filter_ok"))
@@ -7739,12 +7770,15 @@ class OmegaBatchApp:
     def run_manual_log_cleanup(self):
         """Menjalankan pembersihan berkas catatan log tua secara manual"""
         days = self.data_manager.get_history_retention_days()
-        if not messagebox.askyesno("Konfirmasi Pembersihan Log", f"Sistem akan memeriksa dan menghapus file log teks lama yang usianya melebihi {days} hari.\nLanjutkan pembersihan?", parent=self.root):
+        if not messagebox.askyesno("Konfirmasi Pembersihan Log", f"Sistem akan memeriksa dan menghapus file log teks lama (> {days} hari) serta gambar tangkapan NG lama (> 60 hari).\nLanjutkan pembersihan?", parent=self.root):
             return
         try:
             self.data_manager.cleanup_old_logs(days=days)
-            messagebox.showinfo("Pembersihan Selesai", f"Pembersihan catatan log lama (> {days} hari) telah selesai dilaksanakan.", parent=self.root)
-            self.log_msg(f"[MASTER] Pembersihan berkas log lama (> {days} hari) selesai dijalankan.")
+            del_imgs = 0
+            if hasattr(self, 'ng_image_manager') and self.ng_image_manager:
+                del_imgs = self.ng_image_manager.cleanup_old_captures(max_age_days=60)
+            messagebox.showinfo("Pembersihan Selesai", f"Pembersihan catatan log lama (> {days} hari) dan {del_imgs} file arsip NG lama (> 60 hari) telah selesai dilaksanakan.", parent=self.root)
+            self.log_msg(f"[MASTER] Pembersihan berkas log lama (> {days} hari) & arsip gambar NG (> 60 hari, {del_imgs} file) selesai dijalankan.")
         except Exception as e:
             messagebox.showerror("Kesalahan", f"Terjadi kesalahan saat pembersihan log: {e}", parent=self.root)
 
