@@ -252,6 +252,17 @@ class TestModbusInterlock(unittest.TestCase):
         self.app.modbus.server_pulse_do.assert_any_call(address=0, duration=0.6, on_complete=unittest.mock.ANY)
         self.app.modbus.server_pulse_do.assert_any_call(address=1, duration=1.5)
 
+    def test_execute_rejection_pusher_runs_modbus_even_in_simulation_mode(self):
+        """Memastikan perintah Modbus tetap aktif dikirim meskipun aplikasi dalam Mode Simulasi (untuk testing)"""
+        self.app.modbus_mode.set("TCP")
+        self.app.modbus_role.set("Server (Opsi B: PLC TCPMDR/W)")
+        self.app.is_simulation.set(True)
+        self.app.pusher_pulse_var.set("500")
+
+        self.app._execute_rejection_pusher()
+        self.app.modbus.server_pulse_do.assert_any_call(address=0, duration=0.5, on_complete=unittest.mock.ANY)
+        self.app.modbus.server_pulse_do.assert_any_call(address=1, duration=1.5)
+
 if __name__ == '__main__':
     unittest.main()
 

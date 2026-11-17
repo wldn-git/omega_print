@@ -5867,28 +5867,14 @@ class OmegaBatchApp:
         self._execute_rejection_pusher()
 
     def _execute_rejection_pusher(self):
-        """Mengeksekusi silinder pneumatik pusher (DO 0) & Tower Lamp Merah (DO 1) saat kardus tiba tepat di rejector"""
+        """Mengeksekusi silinder pneumatik pusher (DO 0) & Tower Lamp Merah (DO 1) saat kardus tiba tepat di rejector (aktif di aktual maupun simulasi)"""
         slave = self.slave_id.get()
         try:
             pulse_sec = float(self.pusher_pulse_var.get().strip()) / 1000.0
         except Exception:
             pulse_sec = 0.5
 
-        if self.is_simulation.get():
-            self.log_msg(f"-> [SIMULASI] PUSHER STROKE! Silinder DO 0 mendorong kardus NG (Durasi pulsa: {pulse_sec*1000:.0f} ms).")
-            if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
-                self.do_leds[0].config(bg="#ff0000")
-                self.do_leds[1].config(bg="#ff0000")
-                try:
-                    self.root.after(int(pulse_sec * 1000), lambda: [
-                        self.do_leds[0].config(bg="grey"),
-                        self.do_leds[1].config(bg="grey")
-                    ])
-                except Exception:
-                    pass
-            return
-
-        # Visual feedback langsung di GUI LED saat aktual
+        # Visual feedback langsung di GUI LED
         if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
             self.do_leds[0].config(bg="#ef4444")
             self.do_leds[1].config(bg="#dc2626")
@@ -5902,7 +5888,9 @@ class OmegaBatchApp:
 
         mode = self.modbus_mode.get()
         is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
-        self.log_msg(f"-> [AKTUAL] PUSHER STROKE ({mode}{' Server' if is_server else ''})! Memicu Solenoid DO 0 ({pulse_sec}s) & Tower Lamp Merah DO 1...")
+        is_sim = self.check_is_simulation()
+        tag_str = "[SIMULASI] " if is_sim else "[AKTUAL] "
+        self.log_msg(f"-> {tag_str}PUSHER STROKE ({mode}{' Server' if is_server else ''})! Memicu Solenoid DO 0 ({pulse_sec}s) & Tower Lamp Merah DO 1...")
         def _on_pusher_done(ok, msg):
             if not ok:
                 self.log_msg(f"[PERINGATAN PUSHER] Gagal memicu Solenoid Pusher DO 0! ({msg})")
