@@ -257,27 +257,57 @@ class TestModbusInterlock(unittest.TestCase):
             self.app.schedule_box_rejection(box_no=2)
             mock_after.assert_called_once_with(1500, self.app._execute_rejection_pusher)
 
-    def test_execute_rejection_pusher_pulses_do0_and_do1(self):
-        """Eksekusi pusher memicu pulsa DO 0 (NG) dan DO 1 (Tower lamp merah) ke Modbus server"""
+    def test_execute_rejection_pusher_pulses_do0_only(self):
+        """Eksekusi pusher hanya memicu pulsa DO 0 (NG Signal / Solenoid Pusher) tanpa memicu DO 1 (Fault Signal)"""
         self.app.modbus_mode.set("TCP")
         self.app.modbus_role.set("Server (Opsi B: PLC TCPMDR/W)")
         self.app.is_simulation.set(False)
         self.app.pusher_pulse_var.set("600")
 
         self.app._execute_rejection_pusher()
-        self.app.modbus.server_pulse_do.assert_any_call(address=0, duration=0.6, on_complete=unittest.mock.ANY)
-        self.app.modbus.server_pulse_do.assert_any_call(address=1, duration=1.5)
+        self.app.modbus.server_pulse_do.assert_called_once_with(address=0, duration=0.6, on_complete=unittest.mock.ANY)
 
     def test_execute_rejection_pusher_runs_modbus_even_in_simulation_mode(self):
-        """Memastikan perintah Modbus tetap aktif dikirim meskipun aplikasi dalam Mode Simulasi (untuk testing)"""
+        """Memastikan perintah Modbus DO 0 tetap aktif dikirim meskipun aplikasi dalam Mode Simulasi (untuk testing)"""
         self.app.modbus_mode.set("TCP")
         self.app.modbus_role.set("Server (Opsi B: PLC TCPMDR/W)")
         self.app.is_simulation.set(True)
         self.app.pusher_pulse_var.set("500")
 
         self.app._execute_rejection_pusher()
-        self.app.modbus.server_pulse_do.assert_any_call(address=0, duration=0.5, on_complete=unittest.mock.ANY)
-        self.app.modbus.server_pulse_do.assert_any_call(address=1, duration=1.5)
+        self.app.modbus.server_pulse_do.assert_called_once_with(address=0, duration=0.5, on_complete=unittest.mock.ANY)
+
+    def test_ordinary_ng_triggers_pusher_do0_only(self):
+        """NG biasa (< 3 berturut-turut) hanya menjadwalkan pusher (DO 0) dan tidak memicu Fault Signal DO 1"""
+        self.app.waiting_queue = ["item_1"]
+        self.app.table_items_data = {"item_1": {"no": 1, "sku": "SKU1", "qr": "QR1", "mat": "M1"}}
+        self.app.consecutive_ng_count = 0
+        self.app.cascade_warning_active = False
+        self.app.current_judgments = 0
+        self.app.expected_total_judgments = 10
+
+        with patch.object(self.app, 'schedule_box_rejection') as mock_sched, \
+             patch.object(self.app, '_warn_cascade_ng') as mock_warn:
+            self.app.simulate_judge(is_ok=False)
+            self.assertEqual(self.app.consecutive_ng_count, 1)
+            mock_sched.assert_called_once_with(1)
+            mock_warn.assert_not_called()
+
+    def test_three_consecutive_ng_triggers_fault_signal_do1_only(self):
+        """NG 3 kali berturut-turut memicu _warn_cascade_ng (DO 1 Fault) dan TIDAK memicu pusher (DO 0)"""
+        self.app.waiting_queue = ["item_3"]
+        self.app.table_items_data = {"item_3": {"no": 3, "sku": "SKU3", "qr": "QR3", "mat": "M3"}}
+        self.app.consecutive_ng_count = 2  # Sebelumnya sudah 2x NG
+        self.app.cascade_warning_active = False
+        self.app.current_judgments = 2
+        self.app.expected_total_judgments = 10
+
+        with patch.object(self.app, 'schedule_box_rejection') as mock_sched, \
+             patch.object(self.app, '_warn_cascade_ng') as mock_warn:
+            self.app.simulate_judge(is_ok=False)
+            self.assertEqual(self.app.consecutive_ng_count, 3)
+            mock_warn.assert_called_once()
+            mock_sched.assert_not_called()
 
     def test_e_stop_di3_active_in_standby_and_simulation(self):
         """Memastikan sinyal DI 3 (E-Stop) mengunci sistem ke ALARM dan menyalakan DO 2 Pause meskipun sedang Standby dan Mode Simulasi"""

@@ -391,6 +391,8 @@ class OmegaBatchApp:
         self.print_cycle = 1 
         self.consecutive_ng_count = 0
         self.cascade_warning_active = False 
+        self.current_judgments = 0
+        self.expected_total_judgments = 0
         self.pause_requested = False
         self.max_queue_transit = 3  # Bentang 1.4 m dengan box 60 cm memuat maksimal 2-3 kardus in-transit 
         self.printer_connected = False
@@ -5349,12 +5351,15 @@ class OmegaBatchApp:
                 self.table_items_data[item_id]['status_args'] = {}
                 self.table_items_data[item_id]['r1'] = s1_str
                 self.table_items_data[item_id]['r2'] = s2_str
-            self.schedule_box_rejection(box_no)
             self.ng_list.append(item_id) 
             
-            # Deteksi potensi Cascade NG akibat pergeseran antrean fisik
+            # Khusus Logic NG:
+            # - Jika NG biasa (< 3 berturut-turut): Kirim DO 0 SAJA (Pusher rejector), TIDAK kirim DO 1.
+            # - Jika NG 3 kali berturut-turut: Kirim DO 1 SAJA (Fault signal), TIDAK memicu DO 0 (Pusher).
             if self.consecutive_ng_count >= 3:
                 self._warn_cascade_ng()
+            else:
+                self.schedule_box_rejection(box_no)
 
             # Update Last NG Capture (v3.0)
             try:
@@ -5363,6 +5368,8 @@ class OmegaBatchApp:
                 self.log_msg(f"[NG CAPTURE ERROR] {e_ng}")
         
         # TINGKATKAN COUNTER JUDGEMENT SEBELUM UPDATE LIVE STATS
+        if not hasattr(self, 'current_judgments'):
+            self.current_judgments = 0
         self.current_judgments += 1
 
         # Update live feedback di kartu SEDANG DIPROSES
@@ -5522,12 +5529,19 @@ class OmegaBatchApp:
         return True
 
     def _warn_cascade_ng(self):
-        """Mendeteksi potensi Queue Desynchronization (Cascade NG) saat terjadi 3x NG beruntun"""
+        """Mendeteksi potensi Queue Desynchronization (Cascade NG) saat terjadi 3x NG beruntun (mengirim DO 1 Fault Signal saja)"""
         if self.cascade_warning_active:
             return
         self.cascade_warning_active = True
         self.set_system_status("ALARM")
-        self.log_msg(f"[ALARM DESINKRONISASI] Terdeteksi {self.consecutive_ng_count}x NG berturut-turut! Kemungkinan terjadi pergeseran antrean fisik/software.")
+        self.log_msg(f"[ALARM DESINKRONISASI] Terdeteksi {self.consecutive_ng_count}x NG berturut-turut! Mengirim sinyal Fault (DO 1) ke PLC...")
+        
+        # Visual feedback LED DO 1 (Fault Signal) di GUI
+        if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
+            self.do_leds[1].config(bg="#dc2626")
+
+        # Kirim sinyal Fault (DO 1) seketika ke Modbus
+        self._sync_conveyor_permissive()
         
         def _show_dialog():
             try:
@@ -5545,10 +5559,13 @@ class OmegaBatchApp:
                     self.manual_resync_queue(skip_confirm=True)
             finally:
                 self.cascade_warning_active = False
+                if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
+                    self.do_leds[1].config(bg="grey")
                 if getattr(self, 'is_printing', False):
                     self.set_system_status("RUNNING")
                 else:
                     self.set_system_status("READY")
+                self._sync_conveyor_permissive()
 
         self.root.after(100, _show_dialog)
 
@@ -5959,21 +5976,19 @@ class OmegaBatchApp:
         self._execute_rejection_pusher()
 
     def _execute_rejection_pusher(self):
-        """Mengeksekusi silinder pneumatik pusher (DO 0) & Tower Lamp Merah (DO 1) saat kardus tiba tepat di rejector (aktif di aktual maupun simulasi)"""
+        """Mengeksekusi silinder pneumatik pusher (DO 0) saat kardus tiba tepat di rejector (hanya memicu DO 0, tanpa DO 1)"""
         slave = self.slave_id.get()
         try:
             pulse_sec = float(self.pusher_pulse_var.get().strip()) / 1000.0
         except Exception:
             pulse_sec = 0.5
 
-        # Visual feedback langsung di GUI LED
-        if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
+        # Visual feedback langsung di GUI LED (DO 0 NG Signal saja)
+        if hasattr(self, 'do_leds') and len(self.do_leds) >= 1:
             self.do_leds[0].config(bg="#ef4444")
-            self.do_leds[1].config(bg="#dc2626")
             try:
                 self.root.after(int(pulse_sec * 1000) if pulse_sec > 0.5 else 600, lambda: [
-                    self.do_leds[0].config(bg="grey"),
-                    self.do_leds[1].config(bg="grey")
+                    self.do_leds[0].config(bg="grey")
                 ])
             except Exception:
                 pass
@@ -5982,7 +5997,7 @@ class OmegaBatchApp:
         is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
         is_sim = self.check_is_simulation()
         tag_str = "[SIMULASI] " if is_sim else "[AKTUAL] "
-        self.log_msg(f"-> {tag_str}PUSHER STROKE ({mode}{' Server' if is_server else ''})! Memicu Solenoid DO 0 ({pulse_sec}s) & Tower Lamp Merah DO 1...")
+        self.log_msg(f"-> {tag_str}PUSHER STROKE ({mode}{' Server' if is_server else ''})! Memicu Solenoid Pusher DO 0 ({pulse_sec}s)...")
         def _on_pusher_done(ok, msg):
             if not ok:
                 self.log_msg(f"[PERINGATAN PUSHER] Gagal memicu Solenoid Pusher DO 0! ({msg})")
@@ -5990,12 +6005,10 @@ class OmegaBatchApp:
         try:
             if is_server:
                 self.modbus.server_pulse_do(address=0, duration=pulse_sec, on_complete=_on_pusher_done)
-                self.modbus.server_pulse_do(address=1, duration=1.5)
             elif mode == "TCP":
                 ip = self.modbus_ip.get()
                 port = self.modbus_port.get()
                 self.modbus.pulse_coil_tcp(ip, port, address=0, duration=pulse_sec, slave_id=slave, on_complete=_on_pusher_done)
-                self.modbus.pulse_coil_tcp(ip, port, address=1, duration=1.5, slave_id=slave)
             else:
                 com = self.modbus_com.get()
                 baud = self.modbus_baud.get()
@@ -6003,25 +6016,20 @@ class OmegaBatchApp:
                 stopbits = self.modbus_stopbits.get()
                 databits = self.modbus_databits.get()
                 self.modbus.pulse_coil_rtu(com, baud, parity, stopbits, databits, address=0, duration=pulse_sec, slave_id=slave, on_complete=_on_pusher_done)
-                self.modbus.pulse_coil_rtu(com, baud, parity, stopbits, databits, address=1, duration=1.5, slave_id=slave)
         except Exception as e:
             self.log_msg(f"ERROR saat memicu rejector: {e}")
 
     def manual_test_rejector(self):
-        """Tombol uji coba manual NG Signal (DO 0) & Fault Signal (DO 1) langsung ke Modbus"""
+        """Tombol uji coba manual NG Signal (DO 0) langsung ke Modbus"""
         mode = self.modbus_mode.get()
         slave = self.slave_id.get()
         is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
-        self.log_msg(f"-> [TEST MANUAL] Menguji pulsa Coil Modbus (DO 0 NG Signal & DO 1 Fault Signal) ke mode {mode}{' Server' if is_server else ''}...")
+        self.log_msg(f"-> [TEST MANUAL] Menguji pulsa Coil Modbus (DO 0 NG Signal) ke mode {mode}{' Server' if is_server else ''}...")
 
-        # Visual feedback langsung di GUI LED
-        if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
+        # Visual feedback langsung di GUI LED (DO 0 saja)
+        if hasattr(self, 'do_leds') and len(self.do_leds) >= 1:
             self.do_leds[0].config(bg="#ef4444")
-            self.do_leds[1].config(bg="#dc2626")
-            self.root.after(800, lambda: [
-                self.do_leds[0].config(bg="grey"),
-                self.do_leds[1].config(bg="grey")
-            ])
+            self.root.after(800, lambda: self.do_leds[0].config(bg="grey"))
 
         success = False
         msg = ""
@@ -6029,25 +6037,22 @@ class OmegaBatchApp:
         try:
             if is_server:
                 self.modbus.server_pulse_do(address=0, duration=0.6)
-                self.modbus.server_pulse_do(address=1, duration=0.6)
                 success = True
-                msg = f"Pulsa Coil 0 (NG Signal) & Coil 1 (Fault Signal) diset aktif di Server lokal port {self.modbus_port.get()}!"
+                msg = f"Pulsa Coil 0 (NG Signal) diset aktif di Server lokal port {self.modbus_port.get()}!"
             elif mode == "TCP":
                 ip = self.modbus_ip.get()
                 port = self.modbus_port.get()
                 # Test tulis Coil 0 (NG Signal)
                 ok0, msg0 = self.modbus.write_coil_tcp(ip, port, address=0, value=True, slave_id=slave)
-                ok1, msg1 = self.modbus.write_coil_tcp(ip, port, address=1, value=True, slave_id=slave)
                 
                 # Kembalikan ke OFF setelah jeda sebentar
                 def _turn_off():
                     time.sleep(0.6)
                     self.modbus.write_coil_tcp(ip, port, address=0, value=False, slave_id=slave)
-                    self.modbus.write_coil_tcp(ip, port, address=1, value=False, slave_id=slave)
                 threading.Thread(target=_turn_off, daemon=True).start()
                 
-                success = ok0 and ok1
-                msg = msg0 if not ok0 else (msg1 if not ok1 else "Pulsa Coil 0 (NG Signal) & Coil 1 (Fault Signal) berhasil dikirim!")
+                success = ok0
+                msg = msg0 if not ok0 else "Pulsa Coil 0 (NG Signal) berhasil dikirim!"
             else:
                 com = self.modbus_com.get()
                 baud = self.modbus_baud.get()
@@ -6055,16 +6060,14 @@ class OmegaBatchApp:
                 stopbits = self.modbus_stopbits.get()
                 databits = self.modbus_databits.get()
                 ok0, msg0 = self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=0, value=True, slave_id=slave)
-                ok1, msg1 = self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=1, value=True, slave_id=slave)
                 
                 def _turn_off_rtu():
                     time.sleep(0.6)
                     self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=0, value=False, slave_id=slave)
-                    self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=1, value=False, slave_id=slave)
                 threading.Thread(target=_turn_off_rtu, daemon=True).start()
 
-                success = ok0 and ok1
-                msg = msg0 if not ok0 else (msg1 if not ok1 else "Pulsa Coil 0 & 1 RTU berhasil dikirim!")
+                success = ok0
+                msg = msg0 if not ok0 else "Pulsa Coil 0 RTU berhasil dikirim!"
 
             if success:
                 self.log_msg(f"[OK] Uji Modbus DO Berhasil: {msg}")
@@ -6072,7 +6075,7 @@ class OmegaBatchApp:
                     "Test NG Signal Berhasil",
                     f"{msg}\n\n"
                     "[CATATAN PENTING MODBUS]:\n"
-                    "Status Coil 0 (NG Signal) & Coil 1 (Fault Signal) telah aktif dan siap dibaca oleh PLC via TCPMDR."
+                    "Status Coil 0 (NG Signal) telah aktif dan siap dibaca oleh PLC via TCPMDR."
                 )
             else:
                 self.log_msg(f"[GAGAL] Uji Modbus DO Gagal: {msg}")
@@ -6314,7 +6317,11 @@ class OmegaBatchApp:
         is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
 
         if self.check_is_simulation():
-            is_fault = bool(getattr(self, 'interlock_alarm_active', False))
+            is_fault = bool(
+                getattr(self, 'cascade_warning_active', False) or
+                getattr(self, 'consecutive_ng_count', 0) >= 3 or
+                getattr(self, 'interlock_alarm_active', False)
+            )
             is_paused = bool(
                 getattr(self, 'pause_requested', False) or
                 getattr(self, 'interlock_alarm_active', False) or
