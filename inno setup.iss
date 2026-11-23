@@ -1,6 +1,6 @@
 [Setup]
 ; AppId ini penting untuk update versi di masa depan agar tidak tumpang tindih
-AppId={{SMARTEK-OMEGA-MX-V5-2026}}
+AppId={{SMARTEK-OMEGA-MX-V6-2026}}
 
 ; 1. HAK ADMIN (UAC Prompt akan muncul saat installer dibuka)
 PrivilegesRequired=admin
@@ -14,7 +14,7 @@ UserInfoPage=yes
 
 ; Identitas Software
 AppName=Omega MX Batch & QC System
-AppVersion=5.0
+AppVersion=6.0
 AppPublisher=PT SMARTEK SISTEM INOVASI
 AppPublisherURL=http://www.smartek.co.id/
 ; Install di Program Files 64-bit
@@ -24,7 +24,7 @@ DefaultGroupName=PT SMARTEK
 ; Ikon & Output Installer
 SetupIconFile=assets\setup_icon.ico
 OutputDir=installer_output
-OutputBaseFilename=Omega_MX_Setup_v5
+OutputBaseFilename=Omega_MX_Setup_v6
 Compression=lzma2/ultra64
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64

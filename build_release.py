@@ -1,6 +1,6 @@
 # build_release.py
 """
-Build & Packaging Automation Script for Omega MX System v5.0
+Build & Packaging Automation Script for Omega MX System v6.0
 1. Compiles main.py to standalone executable via PyInstaller using Omega_MX_System.spec.
 2. Synchronizes runtime assets, default configurations, and folder structures into dist/Omega_MX_System/.
 3. Compiles the official Windows installer using Inno Setup 6 (ISCC.exe).
@@ -110,7 +110,7 @@ def step_compile_inno_setup():
     if result.returncode != 0:
         raise RuntimeError(f"Inno Setup gagal mengompilasi installer (return code: {result.returncode})")
     
-    installer_exe = os.path.join(INSTALLER_OUTPUT_DIR, "Omega_MX_Setup_v5.exe")
+    installer_exe = os.path.join(INSTALLER_OUTPUT_DIR, "Omega_MX_Setup_v6.exe")
     if not os.path.exists(installer_exe):
         raise FileNotFoundError(f"File installer {installer_exe} tidak ditemukan setelah kompilasi!")
     return installer_exe
@@ -120,7 +120,7 @@ def step_generate_summary(installer_path):
     file_size = os.path.getsize(installer_path)
     sha256 = compute_checksum(installer_path)
     print("\n" + "="*70)
-    print("  HASIL BUILD OMEGA MX BATCH & QC SYSTEM v5.0")
+    print("  HASIL BUILD OMEGA MX BATCH & QC SYSTEM v6.0")
     print("="*70)
     print(f"  Berkas Installer : {installer_path}")
     print(f"  Ukuran Berkas    : {format_size(file_size)} ({file_size:,} bytes)")
@@ -132,7 +132,7 @@ def step_generate_summary(installer_path):
 def main():
     start_time = time.time()
     print("="*70)
-    print("MEMULAI PROSES BUILD & PACKAGING RESMI OMEGA MX v5.0")
+    print("MEMULAI PROSES BUILD & PACKAGING RESMI OMEGA MX v6.0")
     print("="*70)
     try:
         step_clean_previous_builds()

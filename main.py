@@ -1498,6 +1498,9 @@ class OmegaBatchApp:
         # Auto-connect perangkat keras (Printer & Scanner) secara non-blocking di awal running
         self.root.after(350, self.auto_connect_hardware_on_startup)
 
+        # Periksa dan pulihkan sesi batch yang terputus mendadak akibat mati listrik/crash (ver6.0 Auto-Stop Recovery)
+        self.root.after(600, self.check_interrupted_session_on_startup)
+
     def auto_connect_hardware_on_startup(self):
         """Menghubungkan printer, scanner, dan Modbus I/O secara otomatis dan senyap saat sistem pertama kali running"""
         self.log_msg("[STARTUP] Memulai koneksi otomatis ke Printer Omega MX, Dual Scanner Keyence & Modbus I/O...")
@@ -1821,6 +1824,8 @@ class OmegaBatchApp:
 
         if messagebox.askyesno("Konfirmasi Bersihkan Antrean", msg, parent=self.root):
             deleted = self.data_manager.clear_master_items(po=po_arg, batch=batch_arg)
+            if hasattr(self.data_manager, 'clear_batch_session'):
+                self.data_manager.clear_batch_session()
             messagebox.showinfo("Selesai", f"{deleted} data antrean berhasil dihapus.", parent=self.root)
             self.refresh_upload_table(refresh_combos=True)
             self.populate_po_batch_selectors()
@@ -4682,6 +4687,37 @@ class OmegaBatchApp:
             self.expected_total_judgments = getattr(self, 'total_valid_print_data', len(items_to_print))
             self.current_judgments = self.count_ok + self.count_ng
 
+            # Inisialisasi Write-Ahead Session Journaling (ver6.0)
+            try:
+                raw_coupons_list = []
+                for itm in items_to_print:
+                    row_item = self.table_items_data.get(itm) if hasattr(self, 'table_items_data') else None
+                    if row_item:
+                        raw_coupons_list.append({
+                            "no": row_item.get('no', 0),
+                            "sku": str(row_item.get('sku', '-')),
+                            "qr": str(row_item.get('qr', '-')),
+                            "mat": str(row_item.get('mat', '-'))
+                        })
+                    elif hasattr(self, 'tree') and itm in self.tree.get_children():
+                        v = self.tree.item(itm)['values']
+                        raw_coupons_list.append({
+                            "no": v[0],
+                            "sku": str(v[1]),
+                            "qr": str(v[2]),
+                            "mat": str(v[3])
+                        })
+                self.data_manager.start_batch_session(
+                    po=getattr(self, 'selected_po', '-'),
+                    batch=getattr(self, 'selected_batch', '-'),
+                    source_filename=getattr(self, 'current_filename', ''),
+                    total_target=self.expected_total_judgments,
+                    raw_coupons=raw_coupons_list,
+                    start_time=getattr(self, 'batch_start_time', None)
+                )
+            except Exception as e_sess:
+                print(f"[SESSION START ERROR] {e_sess}")
+
             # Eksekusi pemanasan / start mesin dengan jeda aman antar-perintah
             self.send_and_read("CLR")
             time.sleep(0.3)
@@ -5306,6 +5342,13 @@ class OmegaBatchApp:
             "Scanner 2": s2_str
         })
         
+        # Rekam ke jurnal sesi disk secara instan (ver6.0 Write-Ahead Journaling)
+        try:
+            if hasattr(self, 'data_manager') and hasattr(self.data_manager, 'append_session_record'):
+                self.data_manager.append_session_record(self.history_records[-1])
+        except Exception as e_rec:
+            print(f"[SESSION APPEND ERROR] {e_rec}")
+        
         if is_ok:
             self.consecutive_ng_count = 0
             self.cascade_warning_active = False
@@ -5655,9 +5698,11 @@ class OmegaBatchApp:
                     self.log_msg(f"History tersimpan di: {msg_or_path}")
                     self.load_history_table()
 
-                    # Reset status checkpoint aktif karena batch berhasil dituntaskan
+                    # Reset status checkpoint & bersihkan jurnal sesi aktif karena batch berhasil dituntaskan (ver6.0)
                     self.resumed_checkpoint = None
                     self.checkpoint_judged_map = {}
+                    if hasattr(self, 'data_manager') and hasattr(self.data_manager, 'clear_batch_session'):
+                        self.data_manager.clear_batch_session()
 
                     # Kirim ringkasan produksi batch ke Sistem Utama via REST API (v2.0)
                     if getattr(self, 'api_auto_sync_batch', None) and self.api_auto_sync_batch.get() and hasattr(self, 'api_manager'):
@@ -5874,6 +5919,145 @@ class OmegaBatchApp:
         btn_ok.pack(side=tk.RIGHT)
 
         self._last_completion_dlg = dlg
+
+    def check_interrupted_session_on_startup(self):
+        """Memeriksa dan mengeksekusi Auto-Stop untuk sesi yang terhenti akibat mati listrik/crash pada startup sebelumnya (ver6.0)"""
+        try:
+            if not hasattr(self, 'data_manager') or not hasattr(self.data_manager, 'get_active_batch_session'):
+                return
+            session = self.data_manager.get_active_batch_session()
+            if not session:
+                return
+            self.log_msg(f"-> [AUTO-STOP RECOVERY] Terdeteksi sesi produksi terhenti mendadak (PO: {session.get('po')}, Batch: {session.get('batch')}). Mengeksekusi Auto-Stop...")
+            res = self.data_manager.recover_interrupted_session(session)
+            if res.get("success"):
+                self.log_msg(f"-> [AUTO-STOP RECOVERY] Sesi berhasil ditutup otomatis. OK: {res.get('total_ok')}, NG: {res.get('total_ng')}, UNUSED: {res.get('total_unused')}. Laporan tersimpan di: {res.get('report_path')}")
+                if hasattr(self, 'load_history_table'):
+                    self.load_history_table()
+                if hasattr(self, 'refresh_upload_table'):
+                    self.refresh_upload_table(refresh_combos=True)
+                if hasattr(self, 'populate_po_batch_selectors'):
+                    self.populate_po_batch_selectors()
+                
+                # Tampilkan popup dialog ke operator
+                self.show_recovery_interrupted_dialog(res)
+            else:
+                self.log_msg(f"-> [AUTO-STOP RECOVERY ERROR] Gagal menutup sesi terhenti: {res.get('message')}")
+        except Exception as e:
+            self.log_msg(f"[RECOVERY ERROR] Gagal memulihkan sesi terhenti: {e}")
+
+    def show_recovery_interrupted_dialog(self, res: dict):
+        """Menampilkan popup dialog resmi bahwa sesi produksi sebelumnya yang terhenti mendadak telah berhasil di-Auto-Stop (ver6.0)"""
+        po = res.get('po', '-')
+        batch = res.get('batch', '-')
+        total = res.get('total_target', 0)
+        ok = res.get('total_ok', 0)
+        ng = res.get('total_ng', 0)
+        unused = res.get('total_unused', 0)
+        report_path = res.get('report_path', '')
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title(tr("msg_recovery_dialog_title"))
+        dlg.geometry("540x340")
+        dlg.resizable(False, False)
+        dlg.configure(bg="#ffffff")
+        dlg.transient(self.root)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+
+        try:
+            dlg.update_idletasks()
+            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 270
+            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 170
+            dlg.geometry(f"+{x}+{y}")
+        except Exception:
+            pass
+
+        # 1. Header Gelap (Dark Banner, flat industrial)
+        f_hdr = tk.Frame(dlg, bg="#0f172a", padx=18, pady=12)
+        f_hdr.pack(fill=tk.X)
+        lbl_hdr = tk.Label(
+            f_hdr, text=tr("msg_recovery_dialog_title"),
+            font=("Segoe UI", 11, "bold"), fg="#ffffff", bg="#0f172a"
+        )
+        lbl_hdr.pack(anchor="w")
+        lbl_subhdr = tk.Label(
+            f_hdr, text=f"PO: {po}   |   Batch: {batch}   |   Total Target: {total}",
+            font=("Segoe UI", 8), fg="#94a3b8", bg="#0f172a"
+        )
+        lbl_subhdr.pack(anchor="w", pady=(2, 0))
+
+        # 2. Body Area
+        f_body = tk.Frame(dlg, bg="#ffffff", padx=18, pady=12)
+        f_body.pack(fill=tk.BOTH, expand=True)
+
+        lbl_desc = tk.Label(
+            f_body,
+            text=tr("msg_recovery_desc"),
+            font=("Segoe UI", 9), fg="#334155", bg="#ffffff",
+            justify="left", anchor="w", wraplength=500
+        )
+        lbl_desc.pack(fill=tk.X, pady=(0, 10))
+
+        # Metrics 3-Card Grid
+        f_cards = tk.Frame(f_body, bg="#ffffff")
+        f_cards.pack(fill=tk.X, pady=(0, 10))
+
+        # Card OK
+        c_ok = tk.Frame(f_cards, bg="#f0fdf4", padx=12, pady=8, highlightthickness=1, highlightbackground="#bbf7d0")
+        c_ok.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 6))
+        tk.Label(c_ok, text="TOTAL OK", font=("Segoe UI", 8, "bold"), fg="#166534", bg="#f0fdf4").pack()
+        tk.Label(c_ok, text=str(ok), font=("Segoe UI", 18, "bold"), fg="#16a34a", bg="#f0fdf4").pack()
+
+        # Card NG
+        c_ng = tk.Frame(f_cards, bg="#fef2f2", padx=12, pady=8, highlightthickness=1, highlightbackground="#fecaca")
+        c_ng.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=3)
+        tk.Label(c_ng, text="TOTAL NG", font=("Segoe UI", 8, "bold"), fg="#991b1b", bg="#fef2f2").pack()
+        tk.Label(c_ng, text=str(ng), font=("Segoe UI", 18, "bold"), fg="#dc2626", bg="#fef2f2").pack()
+
+        # Card UNUSED
+        c_un = tk.Frame(f_cards, bg="#fffbeb", padx=12, pady=8, highlightthickness=1, highlightbackground="#fde68a")
+        c_un.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(6, 0))
+        tk.Label(c_un, text="TOTAL UNUSED", font=("Segoe UI", 8, "bold"), fg="#b45309", bg="#fffbeb").pack()
+        tk.Label(c_un, text=str(unused), font=("Segoe UI", 18, "bold"), fg="#d97706", bg="#fffbeb").pack()
+
+        lbl_saved = tk.Label(
+            f_body, text=tr("msg_recovery_saved"),
+            font=("Segoe UI", 8, "italic"), fg="#64748b", bg="#ffffff",
+            justify="left", anchor="w", wraplength=500
+        )
+        lbl_saved.pack(fill=tk.X, pady=(2, 0))
+
+        # 3. Baris Tombol Aksi
+        f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=10, highlightthickness=1, highlightbackground="#e2e8f0")
+        f_btns.pack(fill=tk.X, side=tk.BOTTOM)
+
+        def _do_open_excel():
+            if report_path and os.path.exists(report_path):
+                try:
+                    os.startfile(report_path)
+                except Exception as e_open:
+                    messagebox.showerror("Error", f"Gagal membuka file:\n{e_open}", parent=dlg)
+            else:
+                messagebox.showinfo("Laporan", f"Path laporan:\n{report_path}", parent=dlg)
+
+        btn_open = tk.Button(
+            f_btns, text="Buka Laporan Excel",
+            font=("Segoe UI", 9, "bold"), fg="#ffffff", bg="#0284c7", activebackground="#0369a1", activeforeground="#ffffff",
+            relief="flat", padx=14, pady=5, cursor="hand2", command=_do_open_excel
+        )
+        btn_open.pack(side=tk.LEFT)
+
+        btn_close = tk.Button(
+            f_btns, text="Mengerti / Tutup",
+            font=("Segoe UI", 9, "bold"), fg="#ffffff", bg="#334155", activebackground="#1e293b", activeforeground="#ffffff",
+            relief="flat", padx=16, pady=5, cursor="hand2", command=dlg.destroy
+        )
+        btn_close.pack(side=tk.RIGHT)
+
+        self._last_recovery_dlg = dlg
 
     def reset_print_screen(self):
         """Membersihkan layar Tab Print QR ke kondisi siap setelah batch selesai atau dibatalkan"""

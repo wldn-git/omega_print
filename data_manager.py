@@ -30,6 +30,7 @@ class DataManager:
         self.coupon_index_file = os.path.join(self.history_dir, "printed_coupons_index.csv")
         self.master_queue_file = os.path.join(self.data_dir, "master_queue.csv")
         self.active_checkpoint_file = os.path.join(self.checkpoint_dir, "active_batch_checkpoint.json")
+        self.active_session_file = os.path.join(self.checkpoint_dir, "active_batch_session.json")
         self.bulan_indo = {1:"Januari", 2:"Februari", 3:"Maret", 4:"April", 5:"Mei", 6:"Juni", 
                            7:"Juli", 8:"Agustus", 9:"September", 10:"Oktober", 11:"November", 12:"Desember"}
         self.ensure_coupon_index()
@@ -744,7 +745,11 @@ class DataManager:
         os.makedirs(target_folder, exist_ok=True) 
         
         timestamp_now = now.strftime('%Y%m%d_%H%M%S')
-        clean_base = f"PO_{po}_Batch_{batch}" if po and batch else (os.path.splitext(current_filename)[0] if current_filename and str(current_filename).strip().lower() != 'nan' else "Batch")
+        is_interrupted = bool(current_filename and "INTERRUPTED" in str(current_filename).upper())
+        if po and batch:
+            clean_base = f"PO_{po}_Batch_{batch}_INTERRUPTED" if is_interrupted else f"PO_{po}_Batch_{batch}"
+        else:
+            clean_base = os.path.splitext(current_filename)[0] if current_filename and str(current_filename).strip().lower() != 'nan' else "Batch"
         clean_source = current_filename if current_filename and str(current_filename).strip().lower() != 'nan' else f"{clean_base}.xlsx"
         report_filename = f"History_{clean_base}_{timestamp_now}.xlsx"
         save_path = os.path.join(target_folder, report_filename)
@@ -820,16 +825,191 @@ class DataManager:
         except Exception as e:
             return False, str(e)
 
+    # ==========================================
+    # SESSION JOURNALING & CRASH RECOVERY (ver6.0)
+    # ==========================================
+
+    def start_batch_session(self, po: str, batch: str, source_filename: str, total_target: int, raw_coupons: list = None, start_time: str = None) -> bool:
+        """Membuat jurnal sesi produksi aktif di disk saat batch mulai berjalan (ver6.0 Write-Ahead Journaling)"""
+        try:
+            start_ts = start_time if start_time else datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            session_data = {
+                "session_id": f"PO_{po}_Batch_{batch}_{int(time.time())}",
+                "is_active": True,
+                "po": str(po).strip() if po else "-",
+                "batch": str(batch).strip() if batch else "-",
+                "source_filename": str(source_filename).strip() if source_filename else f"PO_{po}_Batch_{batch}",
+                "total_target": int(total_target),
+                "start_time": start_ts,
+                "raw_coupons": raw_coupons or [],
+                "judged_records": [],
+                "last_updated": start_ts
+            }
+            self._save_session_atomic(session_data)
+            return True
+        except Exception as e:
+            print(f"[SESSION ERROR] Gagal memulai sesi batch: {e}")
+            return False
+
+    def append_session_record(self, record: dict) -> bool:
+        """Merekam 1 hasil judgement kardus (OK/NG) secara instan ke disk (ver6.0 Write-Ahead Journaling)"""
+        try:
+            session = self.get_active_batch_session()
+            if not session:
+                return False
+            if "judged_records" not in session:
+                session["judged_records"] = []
+            session["judged_records"].append(record)
+            session["last_updated"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            self._save_session_atomic(session)
+            return True
+        except Exception as e:
+            print(f"[SESSION ERROR] Gagal append record sesi: {e}")
+            return False
+
+    def _save_session_atomic(self, session_data: dict):
+        """Menulis file sesi secara aman dan cepat (atomic rename)"""
+        temp_file = os.path.join(self.checkpoint_dir, f"temp_session_{os.getpid()}_{int(time.time()*1000)}.json")
+        with open(temp_file, 'w', encoding='utf-8') as f:
+            json.dump(session_data, f, ensure_ascii=False)
+        os.replace(temp_file, self.active_session_file)
+
+    def clear_batch_session(self) -> bool:
+        """Menghapus jurnal sesi aktif setelah batch selesai tuntas atau di-STOP secara normal"""
+        try:
+            if hasattr(self, 'active_session_file') and os.path.exists(self.active_session_file):
+                os.remove(self.active_session_file)
+            return True
+        except Exception as e:
+            print(f"[SESSION ERROR] Gagal menghapus sesi aktif: {e}")
+            return False
+
+    def get_active_batch_session(self) -> dict:
+        """Memeriksa apakah ada sesi batch yang sedang aktif di disk"""
+        if not hasattr(self, 'active_session_file') or not os.path.exists(self.active_session_file):
+            return None
+        try:
+            with open(self.active_session_file, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if data and data.get("is_active", False):
+                return data
+            return None
+        except Exception as e:
+            print(f"[SESSION ERROR] Gagal membaca sesi aktif: {e}")
+            return None
+
+    def recover_interrupted_session(self, session_data: dict = None) -> dict:
+        """
+        Mengeksekusi penutupan otomatis (AUTO-STOP / Option A) untuk sesi yang terhenti akibat mati listrik / crash:
+        - Mengumpulkan kardus yang sudah sempat OK dan NG
+        - Menandai sisa kupon sebagai UNUSED
+        - Menghasilkan file Excel resmi: Hasil_Produksi_PO_Batch_INTERRUPTED.xlsx
+        - Memperbarui printed_coupons_index dan summary log
+        - Menandai sisa kupon sebagai UNUSED di master_queue.csv
+        - Menghapus jurnal sesi aktif
+        """
+        if session_data is None:
+            session_data = self.get_active_batch_session()
+        if not session_data:
+            return {"success": False, "message": "Tidak ada sesi aktif untuk dipulihkan"}
+
+        po = str(session_data.get("po", "-")).strip()
+        batch = str(session_data.get("batch", "-")).strip()
+        source_fn = str(session_data.get("source_filename", "")).strip()
+        target_total = int(session_data.get("total_target", 0))
+        start_time = session_data.get("start_time")
+        judged_records = session_data.get("judged_records", [])
+        raw_coupons = session_data.get("raw_coupons", [])
+
+        total_judged = len(judged_records)
+        total_ok = sum(1 for r in judged_records if str(r.get("Status", "")).upper() == "OK")
+        total_ng = sum(1 for r in judged_records if str(r.get("Status", "")).upper() == "NG")
+        total_unused = max(0, target_total - total_judged)
+
+        records = list(judged_records)
+        now_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        # Tambahkan kupon sisa sebagai UNUSED
+        if total_unused > 0:
+            if raw_coupons and len(raw_coupons) > total_judged:
+                for idx, c_item in enumerate(raw_coupons[total_judged:]):
+                    records.append({
+                        "Cycle": 1,
+                        "Time Stamp": now_ts,
+                        "No": total_judged + idx + 1,
+                        "SKU": str(c_item.get("sku", c_item.get("ProductSKU", "-"))),
+                        "QR": str(c_item.get("qr", c_item.get("coupon", c_item.get("CouponCode", "-")))),
+                        "Matl Code": str(c_item.get("mat", c_item.get("MaterialCode", "-"))),
+                        "Status": "UNUSED",
+                        "Scanner 1": "-",
+                        "Scanner 2": "-"
+                    })
+            else:
+                for idx in range(total_unused):
+                    records.append({
+                        "Cycle": 1,
+                        "Time Stamp": now_ts,
+                        "No": total_judged + idx + 1,
+                        "SKU": "-",
+                        "QR": f"UNUSED-{total_judged + idx + 1}",
+                        "Matl Code": "-",
+                        "Status": "UNUSED",
+                        "Scanner 1": "-",
+                        "Scanner 2": "-"
+                    })
+
+        # Generate nama file laporan dengan keterangan INTERRUPTED
+        clean_fn = source_fn if source_fn else f"PO_{po}_Batch_{batch}"
+        if not clean_fn.endswith("_INTERRUPTED"):
+            report_fn = f"{clean_fn}_INTERRUPTED"
+        else:
+            report_fn = clean_fn
+
+        # Simpan file history Excel & perbarui index kupon
+        success, msg_or_path = self.save_history_excel(
+            current_filename=report_fn,
+            total_load_data=target_total if target_total > 0 else len(records),
+            print_cycle=1,
+            history_records=records,
+            batch_start_time=start_time,
+            po=po,
+            batch=batch,
+            total_unused=total_unused
+        )
+
+        # Tandai sisa di master_queue.csv menjadi UNUSED
+        if po and batch and po != "-" and batch != "-":
+            try:
+                self.mark_batch_unused(po, batch)
+            except Exception as e_mu:
+                print(f"[RECOVERY ERROR] Gagal mark_batch_unused di master_queue: {e_mu}")
+
+        # Hapus sesi aktif
+        self.clear_batch_session()
+
+        return {
+            "success": success,
+            "po": po,
+            "batch": batch,
+            "total_target": target_total,
+            "total_ok": total_ok,
+            "total_ng": total_ng,
+            "total_unused": total_unused,
+            "report_path": msg_or_path,
+            "records_count": len(records),
+            "records": records
+        }
+
     def save_batch_checkpoint(self, checkpoint_data):
-        """Fitur checkpoint dinonaktifkan pada ver5.0"""
+        """Fitur checkpoint dinonaktifkan pada ver5.0 (digantikan Session Journaling ver6.0)"""
         return True
 
     def load_batch_checkpoint(self, current_filename=None):
-        """Fitur checkpoint dinonaktifkan pada ver5.0"""
+        """Fitur checkpoint dinonaktifkan pada ver5.0 (digantikan Session Journaling ver6.0)"""
         return None
 
     def clear_batch_checkpoint(self):
-        """Fitur checkpoint dinonaktifkan pada ver5.0"""
+        """Fitur checkpoint dinonaktifkan pada ver5.0 (digantikan Session Journaling ver6.0)"""
         return True
 
     def _parse_excel_for_coupons(self, filepath, source_name='', report_rel=''):
