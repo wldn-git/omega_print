@@ -4465,12 +4465,62 @@ class OmegaBatchApp:
                 self.log_msg("[PERINGATAN] Tombol Stop fisik di panel PLC masih aktif (DI 4 ON). Lepaskan tombol sebelum melanjutkan.")
                 messagebox.showwarning("Tombol Stop Aktif", "Tombol Stop pada panel PLC masih dalam posisi tertekan!\nLepaskan tombol terlebih dahulu untuk melanjutkan.", parent=self.root)
                 return
-            if not self.check_is_simulation() and not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
-                self.log_msg("[PERINGATAN] Scanner Keyence belum terhubung. Hubungkan scanner terlebih dahulu sebelum melanjutkan batch.")
-                messagebox.showwarning("Scanner Terputus", "Scanner Keyence belum terhubung!\nHubungkan scanner terlebih dahulu untuk melanjutkan batch.", parent=self.root)
-                return
+
+            # Reset status Fault & Counter 3x NG khusus 2 kasus (NG 3x berturut-turut & Hardware Disconnect)
+            self.consecutive_ng_count = 0
+            self.cascade_warning_active = False
+            if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
+                self.do_leds[1].config(bg="grey")
+
+            # Paksa reset sinyal Modbus DO 1 (Fault Signal) menjadi False (0) seketika
+            try:
+                mode = self.modbus_mode.get() if hasattr(self, 'modbus_mode') else "TCP"
+                slave = self.slave_id.get() if hasattr(self, 'slave_id') else 1
+                is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
+                if is_server:
+                    self.modbus.server_set_coil(1, False)
+                elif mode == "TCP":
+                    ip = self.modbus_ip.get().strip()
+                    port = self.modbus_port.get().strip()
+                    self.modbus.write_coil_tcp(ip, port, address=1, value=False, slave_id=slave)
+                else:
+                    com = self.modbus_com.get().strip()
+                    baud = self.modbus_baud.get().strip()
+                    parity = self.modbus_parity.get().strip()
+                    stopbits = self.modbus_stopbits.get().strip()
+                    databits = self.modbus_databits.get().strip()
+                    self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=1, value=False, slave_id=slave)
+            except Exception:
+                pass
+
+            # Evaluasi apakah hardware masih putus (Interlock Hardware)
+            if not self.check_is_simulation():
+                # 1. Cek Scanner Keyence
+                if not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
+                    self.log_msg("[PERINGATAN] Scanner Keyence belum terhubung. Hubungkan scanner terlebih dahulu sebelum melanjutkan batch.")
+                    self._sync_conveyor_permissive()
+                    messagebox.showwarning("Scanner Terputus", "Scanner Keyence belum terhubung!\nHubungkan scanner terlebih dahulu untuk melanjutkan batch.", parent=self.root)
+                    return
+
+                # 2. Cek Printer Omega MX
+                if not getattr(self, 'printer_connected', False):
+                    self.log_msg("[PERINGATAN] Printer Omega MX belum terhubung. Hubungkan printer terlebih dahulu sebelum melanjutkan batch.")
+                    self._sync_conveyor_permissive()
+                    messagebox.showwarning("Printer Terputus", "Printer Omega MX belum terhubung!\nHubungkan printer terlebih dahulu untuk melanjutkan batch.", parent=self.root)
+                    return
+
+            # Tutup popup alarm hardware jika ada yang masih terbuka
+            if hasattr(self, '_active_alarm_dialogs') and self._active_alarm_dialogs:
+                for dev, win in list(self._active_alarm_dialogs.items()):
+                    try:
+                        win.grab_release()
+                        win.destroy()
+                    except Exception:
+                        pass
+                self._active_alarm_dialogs.clear()
+
             self.pause_requested = False
-            self.log_msg("-> [RESUME] Melanjutkan pengiriman batch printing...")
+            self.log_msg("-> [RESUME] Melanjutkan pengiriman batch printing (Sinyal Fault di-reset ke False)...")
             if not self.check_is_simulation():
                 self.send_and_read("START")
 
@@ -5583,6 +5633,11 @@ class OmegaBatchApp:
         if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
             self.do_leds[1].config(bg="#dc2626")
 
+        # Set status jeda/pause otomatis saat 3x NG beruntun agar tombol GUI menjadi 'Resume'
+        if getattr(self, 'is_printing', False):
+            self.pause_requested = True
+            self._sync_pause_button_ui()
+
         # Kirim sinyal Fault (DO 1) seketika ke Modbus
         self._sync_conveyor_permissive()
         
@@ -5605,7 +5660,10 @@ class OmegaBatchApp:
                 if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
                     self.do_leds[1].config(bg="grey")
                 if getattr(self, 'is_printing', False):
-                    self.set_system_status("RUNNING")
+                    if getattr(self, 'pause_requested', False):
+                        self.set_system_status("PAUSED")
+                    else:
+                        self.set_system_status("RUNNING")
                 else:
                     self.set_system_status("READY")
                 self._sync_conveyor_permissive()

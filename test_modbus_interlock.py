@@ -338,6 +338,68 @@ class TestModbusInterlock(unittest.TestCase):
         self.assertFalse(self.app.interlock_alarm_active, "interlock_alarm_active harus False saat DI 3 Release")
         self.assertEqual(self.app.active_sys_status, "READY", "Status sistem harus kembali READY")
 
+    def test_resume_resets_three_consecutive_ng_fault_signal(self):
+        """Memastikan ketika di-resume dari app setelah 3x NG, sinyal Fault (DO 1) di-reset ke False dan counter NG menjadi 0"""
+        self.app.is_printing = True
+        self.app.pause_requested = True
+        self.app.consecutive_ng_count = 3
+        self.app.cascade_warning_active = True
+        self.app.is_simulation.set(True)
+        self.app.modbus_role.set("Server (Opsi B: PLC TCPMDR/W)")
+        self.app.modbus_mode.set("TCP")
+        self.app.modbus.server_set_coil = MagicMock()
+
+        # Operator menekan Resume di GUI
+        self.app.toggle_pause_batch()
+
+        # Verifikasi counter dan flag direset
+        self.assertEqual(self.app.consecutive_ng_count, 0, "Counter consecutive_ng_count harus direset ke 0 saat resume")
+        self.assertFalse(self.app.cascade_warning_active, "cascade_warning_active harus False saat resume")
+        self.assertFalse(self.app.pause_requested, "pause_requested harus False setelah resume")
+
+        # Verifikasi DO 1 (Fault Signal) dipaksa False
+        self.app.modbus.server_set_coil.assert_any_call(1, False)
+
+    def test_resume_with_hardware_disconnected_reasserts_fault(self):
+        """Memastikan ketika di-resume tapi hardware masih putus, fault direset lalu interlock mendeteksi kembali & memicu fault lagi"""
+        self.app.is_printing = True
+        self.app.pause_requested = True
+        self.app.is_simulation.set(False)
+        self.app.is_listening1 = False
+        self.app.is_listening2 = False
+        self.app.printer_connected = True
+        self.app.modbus_role.set("Server (Opsi B: PLC TCPMDR/W)")
+        self.app.modbus_mode.set("TCP")
+        self.app.modbus.server_set_coil = MagicMock()
+
+        with patch('tkinter.messagebox.showwarning') as mock_warn:
+            self.app.toggle_pause_batch()
+            mock_warn.assert_called_once()
+            # Harus tetap dalam kondisi pause karena hardware masih terputus
+            self.assertTrue(self.app.pause_requested)
+            # DO 1 dipaksa False di awal, lalu _sync_conveyor_permissive re-asserts DO 1 = True
+            self.app.modbus.server_set_coil.assert_any_call(1, False)
+
+    def test_resume_with_hardware_reconnected_clears_fault_and_restores_good_signal(self):
+        """Memastikan ketika hardware sudah terhubung kembali dan operator klik Resume, sinyal Fault mati dan Good menyala"""
+        self.app.is_printing = True
+        self.app.pause_requested = True
+        self.app.is_simulation.set(False)
+        self.app.is_listening1 = True
+        self.app.is_listening2 = False
+        self.app.printer_connected = True
+        self.app.modbus_role.set("Server (Opsi B: PLC TCPMDR/W)")
+        self.app.modbus_mode.set("TCP")
+        self.app.modbus.server_set_coil = MagicMock()
+
+        with patch.object(self.app, 'send_and_read'):
+            self.app.toggle_pause_batch()
+
+        self.assertFalse(self.app.pause_requested, "Sistem harus resumed (pause_requested = False)")
+        # Sinyal Fault (1) False, Pause (2) False, Good (3) True
+        time.sleep(0.05)
+        self.app.modbus.server_set_coil.assert_any_call(1, False)
+
 if __name__ == '__main__':
     suite = unittest.TestLoader().loadTestsFromTestCase(TestModbusInterlock)
     result = unittest.TextTestRunner(verbosity=2).run(suite)

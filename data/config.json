@@ -5,7 +5,7 @@
     "baudrate": "9600",
     "scanner1_ip": "192.168.100.100",
     "scanner1_port": "9004",
-    "scanner2_ip": "192.168.100.100",
+    "scanner2_ip": "192.168.100.101",
     "scanner2_port": "9004",
     "dual_scan_timeout": "2000",
     "pusher_delay": "0",
