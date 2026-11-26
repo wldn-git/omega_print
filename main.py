@@ -1130,6 +1130,13 @@ class OmegaBatchApp:
                 self.canvas_hw_p.itemconfig(self.dot_hw_printer, fill=col_p)
             elif hasattr(self, 'lbl_hw_printer'):
                 self.lbl_hw_printer.config(fg=col_p)
+
+            if hasattr(self, 'lbl_status_printer'):
+                printer_active = bool(is_conn or is_sim)
+                self.lbl_status_printer.config(
+                    text=tr("lbl_connected") if printer_active else tr("lbl_disconnected"),
+                    fg="#1e7e34" if printer_active else "#dc2626"
+                )
             # Modbus
             if hasattr(self, 'canvas_hw_m'):
                 col_m = "#10b981" if getattr(self, 'modbus_connected', False) else "#64748b"
@@ -3383,6 +3390,8 @@ class OmegaBatchApp:
         self.btn_test_printer.grid(row=0, column=4, padx=10)
         self.btn_save_printer_cfg = ttk.Button(self.lf_conn_printer, text=tr("btn_save_cfg"), command=lambda: self.save_hardware_config(show_msg=True))
         self.btn_save_printer_cfg.grid(row=0, column=5, padx=5)
+        self.lbl_status_printer = tk.Label(self.lf_conn_printer, text=tr("lbl_disconnected"), fg="#dc2626", bg="#ffffff", font=("Segoe UI", 8, "bold"))
+        self.lbl_status_printer.grid(row=0, column=6, padx=(10, 5))
        
         # --- 2. DUAL SCANNER GROUP ---
         self.lf_conn_scanner = ttk.LabelFrame(scroll_content, text=tr("conn_scanner_group"), padding="12")
@@ -4224,6 +4233,8 @@ class OmegaBatchApp:
         self._manual_disconnect_printer = False
 
         if self.check_is_simulation():
+            self.printer_connected = True
+            self.update_hardware_indicators()
             self.log_msg("Test Koneksi Omega MX (Mode Simulasi) - OK")
             threading.Thread(target=self.query_ink_levels, daemon=True).start()
             if not silent:
@@ -4824,16 +4835,20 @@ class OmegaBatchApp:
                     txt_qr  = str(val[2])
                     txt_mat = str(val[3])
 
-                # Update live card Sedang Diproses dengan status SEDANG CETAK
-                def _upd_card_printing(c=txt_qr, no=item_no, tot=self.expected_total_judgments, b=getattr(self, 'selected_batch', '-'), s=txt_sku, m=txt_mat):
-                    self.update_active_coupon_display(
-                        coupon=c, order=no, total=tot, batch=b, sku=s, material=m,
-                        status=tr("status_printing")
-                    )
-                try:
-                    self.root.after(0, _upd_card_printing)
-                except Exception:
-                    pass
+                # Update live card Sedang Diproses dengan status SEDANG CETAK hanya untuk kupon pertama saat antrean mulai berjalan
+                # Kardus berikutnya akan diperbarui secara sinkron oleh simulate_judge saat kardus terdepan selesai dinilai
+                if idx == 0:
+                    def _upd_card_printing(c=txt_qr, no=item_no, tot=self.expected_total_judgments, b=getattr(self, 'selected_batch', '-'), s=txt_sku, m=txt_mat):
+                        self.update_active_coupon_display(
+                            coupon=c, order=no, total=tot, batch=b, sku=s, material=m,
+                            status=tr("status_printing"),
+                            r1="-",
+                            r2="-"
+                        )
+                    try:
+                        self.root.after(0, _upd_card_printing)
+                    except Exception:
+                        pass
 
                 # 3. Kirim MFD ke Printer dengan Auto-Retry & Auto-Pause jika jaringan terputus
                 mfd_payload = f"MFD|SKU01:{txt_sku}|QRC02:{txt_qr}|MAT03:{txt_mat}\r\n"
@@ -5335,8 +5350,17 @@ class OmegaBatchApp:
                 
                 self.simulate_judge(is_ok=is_both_ok, side1_val=s1, side2_val=s2)
             else:
-                # SISI PERTAMA MASUK: Pasang timer timeout menunggu sisi pasangannya
+                # SISI PERTAMA MASUK: Pasang timer timeout menunggu sisi pasangannya & update reader label
                 self._cancel_dual_scan_timer()
+                def _upd_r(sid=scanner_id, st=scanned_text):
+                    if sid == 1 and hasattr(self, 'lbl_live_r1'):
+                        self.lbl_live_r1.config(text=f"Reader 1: {st}")
+                    elif sid == 2 and hasattr(self, 'lbl_live_r2'):
+                        self.lbl_live_r2.config(text=f"Reader 2: {st}")
+                try:
+                    self.root.after(0, _upd_r)
+                except Exception:
+                    pass
                 try:
                     timeout_ms = int(self.dual_scan_timeout_var.get().strip())
                 except Exception:
@@ -5478,10 +5502,12 @@ class OmegaBatchApp:
             next_coupon = next_row.get('qr', '-')
             next_order = next_row.get('no', next_order)
             next_sku = next_row.get('sku', next_sku)
+            next_mat = next_row.get('mat', next_mat)
             next_status = tr("status_printing")
         elif self.current_judgments < self.expected_total_judgments and hasattr(self, 'raw_master_batch_data') and self.current_judgments < len(self.raw_master_batch_data):
             next_r = self.raw_master_batch_data[self.current_judgments]
             next_coupon = next_r.get('Coupon', '-')
+            next_order = self.current_judgments + 1
             next_sku = next_r.get('SKU', next_sku)
             next_mat = next_r.get('Material', next_mat)
             next_status = tr("status_waiting")
@@ -5497,8 +5523,8 @@ class OmegaBatchApp:
             sku=next_sku,
             material=next_mat,
             status=next_status,
-            r1=s1_str,
-            r2=s2_str
+            r1="-",
+            r2="-"
         )
 
         self.update_live_stats()
@@ -7890,6 +7916,14 @@ class OmegaBatchApp:
             if hasattr(self, 'lf_conn_printer'): self.lf_conn_printer.config(text=tr("conn_printer_group"))
             if hasattr(self, 'btn_test_printer'): self.btn_test_printer.config(text=tr("btn_test_conn"))
             if hasattr(self, 'btn_save_printer_cfg'): self.btn_save_printer_cfg.config(text=tr("btn_save_cfg"))
+            if hasattr(self, 'lbl_status_printer'):
+                is_sim = self.check_is_simulation()
+                is_p_conn = getattr(self, 'printer_connected', False)
+                p_active = bool(is_p_conn or is_sim)
+                self.lbl_status_printer.config(
+                    text=tr("lbl_connected") if p_active else tr("lbl_disconnected"),
+                    fg="#1e7e34" if p_active else "#dc2626"
+                )
 
             if hasattr(self, 'lf_conn_scanner'): self.lf_conn_scanner.config(text=tr("conn_scanner_group"))
             if hasattr(self, 'lf_box_s1'): self.lf_box_s1.config(text=tr("conn_s1_box"))
