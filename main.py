@@ -4679,9 +4679,9 @@ class OmegaBatchApp:
             def _do_stop_and_purge():
                 try:
                     self.send_and_read("STOP")
-                    time.sleep(0.3)
+                    time.sleep(5.0)
                     self.send_and_read("RESET|2")
-                    time.sleep(0.3)
+                    time.sleep(1.0)
                     self.send_and_read("CLR")
                     self.log_msg("-> [PRINTER] Memory printer dibersihkan (STOP -> RESET|2 -> CLR).")
                 except Exception as e:
@@ -5870,7 +5870,7 @@ class OmegaBatchApp:
                     def _printer_cleanup():
                         self.log_msg("-> Mematikan Mode Print & Membersihkan memory printer (STOP -> RESET|2 -> CLR)...")
                         self.send_and_read("STOP")
-                        time.sleep(0.3)
+                        time.sleep(5.0)
                         self.send_and_read("RESET|2")
                         time.sleep(0.3)
                         self.send_and_read("CLR")

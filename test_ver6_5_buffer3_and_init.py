@@ -235,29 +235,38 @@ class TestVer65Buffer3AndInit(unittest.TestCase):
         t.join(timeout=2.0)
 
     def test_stop_batch_cleanup_sequence(self):
-        """Verify stop batch cleans printer memory with sequence: STOP -> RESET|2 -> CLR without newline."""
+        """Verify stop batch cleans printer memory with sequence: STOP -> (5s delay) -> RESET|2 -> CLR without newline."""
         sent_commands = []
         raw_commands = []
+        sleep_calls = []
+        original_sleep = time.sleep
+
         def mock_send(cmd):
             raw_commands.append(cmd)
             sent_commands.append(cmd.strip())
             return "OK"
 
+        def mock_sleep(secs):
+            sleep_calls.append(secs)
+            original_sleep(0.01)
+
         self.app.send_and_read = mock_send
         self.app.is_printing = True
 
-        with patch.object(self.app, 'generate_history_excel'), \
+        with patch('time.sleep', side_effect=mock_sleep), \
+             patch.object(self.app, 'generate_history_excel'), \
              patch.object(self.app, '_restore_print_buttons'), \
              patch('tkinter.messagebox.askyesno', return_value=True):
             self.app.stop_batch_print()
 
         # Wait briefly for daemon thread _do_stop_and_purge
-        for _ in range(20):
-            time.sleep(0.1)
+        for _ in range(30):
+            original_sleep(0.05)
             if len(sent_commands) >= 3:
                 break
 
         self.assertEqual(sent_commands, ["STOP", "RESET|2", "CLR"])
+        self.assertIn(5.0, sleep_calls, "Delay between STOP and RESET|2 must be 5.0 seconds")
         for cmd in raw_commands:
             self.assertFalse(cmd.endswith("\r\n"))
             self.assertFalse(cmd.endswith("\n"))
