@@ -162,6 +162,71 @@ class TestVer65Buffer3AndInit(unittest.TestCase):
         self.root.update()
         t.join(timeout=2.0)
 
+    def test_preloaded_coupon_not_duplicated_on_start(self):
+        """Verify Kupon #1 preloaded at inisiasi is NOT sent again at start print (no duplicate trigger)."""
+        sent_commands = []
+        def mock_send(cmd):
+            sent_commands.append(cmd.strip())
+            if cmd.strip() == "STATUS":
+                return "STATUS|1,PLAY"
+            return "OK"
+
+        self.app.printer.check_status = lambda ip, port: (True, 'OK')
+        self.app.send_and_read = mock_send
+        self.app.is_simulation.set(False)
+        self.app.max_queue_transit = 3
+        self.app.total_valid_print_data = 3
+        self.app.expected_total_judgments = 3
+
+        items = ["I001", "I002", "I003"]
+        self.app.table_items_data = {
+            "I001": {'no': 1, 'sku': 'NK 6172', 'qr': '3XAHNTE9', 'mat': 'MAT_01'},
+            "I002": {'no': 2, 'sku': 'NK 6172', 'qr': '3X63GCJZ', 'mat': 'MAT_02'},
+            "I003": {'no': 3, 'sku': 'NK 6172', 'qr': '3XJHJ6AZ', 'mat': 'MAT_03'},
+        }
+        self.app.raw_master_batch_data = [
+            {"SKU": "NK 6172", "Coupon": "3XAHNTE9", "Material": "MAT_01"},
+            {"SKU": "NK 6172", "Coupon": "3X63GCJZ", "Material": "MAT_02"},
+            {"SKU": "NK 6172", "Coupon": "3XJHJ6AZ", "Material": "MAT_03"},
+        ]
+
+        # 1. Tahap Inisiasi: auto_start_printer sends CLR, RESET|2, MFD Kupon 1, STATUS
+        self.app.auto_start_printer()
+        self.assertEqual(self.app.preloaded_coupon_qr, "3XAHNTE9")
+        mfd_coupon_1 = "MFD|SKU01:NK 6172|QRC02:3XAHNTE9|MAT03:MAT_01"
+        self.assertEqual(sent_commands.count(mfd_coupon_1), 1)
+
+        # 2. Tahap Start Print: _worker_batch_print starts
+        import threading
+        t = threading.Thread(target=self.app._worker_batch_print, args=(items,), daemon=True)
+        t.start()
+
+        # Wait until waiting_queue reaches 3 items
+        for _ in range(150):
+            time.sleep(0.1)
+            self.root.update()
+            if len(self.app.waiting_queue) == 3:
+                break
+
+        # Verification:
+        # - Waiting queue has all 3 items (I001, I002, I003)
+        self.assertEqual(len(self.app.waiting_queue), 3)
+        self.assertEqual(list(self.app.waiting_queue), ["I001", "I002", "I003"])
+
+        # - MFD Kupon 1 was sent EXACTLY ONCE throughout the entire session (at Inisiasi only)!
+        self.assertEqual(sent_commands.count(mfd_coupon_1), 1, "Kupon 1 must NOT be sent again at start print!")
+
+        # - MFD Kupon 2 and Kupon 3 were sent to fill the 3 buffers
+        self.assertIn("MFD|SKU01:NK 6172|QRC02:3X63GCJZ|MAT03:MAT_02", sent_commands)
+        self.assertIn("MFD|SKU01:NK 6172|QRC02:3XJHJ6AZ|MAT03:MAT_03", sent_commands)
+
+        # Clean up
+        self.app.simulate_judge(is_ok=True, side1_val="3XAHNTE9", side2_val="3XAHNTE9")
+        self.app.simulate_judge(is_ok=True, side1_val="3X63GCJZ", side2_val="3X63GCJZ")
+        self.app.simulate_judge(is_ok=True, side1_val="3XJHJ6AZ", side2_val="3XJHJ6AZ")
+        self.root.update()
+        t.join(timeout=2.0)
+
 
 if __name__ == '__main__':
     suite = unittest.TestLoader().loadTestsFromTestCase(TestVer65Buffer3AndInit)

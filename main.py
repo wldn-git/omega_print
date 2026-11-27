@@ -395,6 +395,7 @@ class OmegaBatchApp:
         self.expected_total_judgments = 0
         self.pause_requested = False
         self.max_queue_transit = 3  # Konsep buffer 3 printer: menampung hingga 3 kardus in-transit
+        self.preloaded_coupon_qr = None  # Kupon #1 yang sudah terkirim ke printer saat inisiasi
         self.printer_connected = False
         self.modbus_connected = False
         self.active_tab = None
@@ -2218,6 +2219,7 @@ class OmegaBatchApp:
         # Reset counters & gauge
         self.count_ok = 0
         self.count_ng = 0
+        self.preloaded_coupon_qr = None
         self.stat_ok.set("0")
         self.stat_ng.set("0")
         self.stat_total.set(str(len(df_ready)))
@@ -4128,7 +4130,11 @@ class OmegaBatchApp:
                 if f_qr and f_qr != "-":
                     init_mfd = f"MFD|SKU01:{f_sku}|QRC02:{f_qr}|MAT03:{f_mat}\r\n"
                     self.log_msg(f"-> [Auto-Start] 3. Mengirim Kupon #1 ({f_qr}) ke printer...")
-                    self.send_and_read(init_mfd)
+                    mfd_reply = self.send_and_read(init_mfd)
+                    if mfd_reply and not mfd_reply.startswith("ERROR_CONN:") and "ERR" not in mfd_reply.upper():
+                        self.preloaded_coupon_qr = f_qr
+                    else:
+                        self.preloaded_coupon_qr = None
                     time.sleep(0.3)
 
                 # 4. STATUS: Memastikan printer hidup & dalam mode PLAY (jika posisi STOP, kirim START)
@@ -4870,66 +4876,75 @@ class OmegaBatchApp:
                     except Exception:
                         pass
 
-                # 3. Kirim MFD ke Printer dengan Auto-Retry & Auto-Pause jika jaringan terputus
-                mfd_payload = f"MFD|SKU01:{txt_sku}|QRC02:{txt_qr}|MAT03:{txt_mat}\r\n"
-                send_success = False
-                max_retries = 3
+                # 3. Kirim MFD ke Printer (Lewati jika Kupon #1 sudah aktif di printer dari tahap Inisiasi)
+                is_preloaded = (idx == 0 and getattr(self, 'preloaded_coupon_qr', None) == txt_qr)
+                if is_preloaded:
+                    self.log_msg(f"-> [BUFFER SYNC] Kupon #{item_no} ({txt_qr}) sudah aktif di printer sejak inisiasi. Menambahkan ke antrean tracking...")
+                    self.preloaded_coupon_qr = None
+                    send_success = True
+                else:
+                    mfd_payload = f"MFD|SKU01:{txt_sku}|QRC02:{txt_qr}|MAT03:{txt_mat}\r\n"
+                    send_success = False
+                    max_retries = 3
 
-                for attempt in range(1, max_retries + 1):
-                    if getattr(self, 'stop_requested', False):
-                        break
-                    reply = self.send_and_read(mfd_payload)
-                    if reply is not None and not reply.startswith("ERROR_CONN:") and not reply.startswith("ERR") and "ERROR" not in reply.upper():
-                        send_success = True
-                        break
-                    else:
-                        err_detail = reply if reply else "No Reply"
-                        self.log_msg(f"[PRINTER] Upaya {attempt}/{max_retries} kirim No.{item_no} gagal ({err_detail}). Menghubungkan ulang...")
-                        time.sleep(1.0)
-
-                # Jika tetap gagal setelah 3x percobaan, lakukan Auto-Pause dan beri notifikasi ke operator
-                if not send_success:
-                    if getattr(self, 'stop_requested', False):
-                        break
-                    self.log_msg(f"[ALARM PRINTER] Komunikasi ke printer terputus pada data No.{item_no}! Batch otomatis di-PAUSE.")
-                    self.pause_requested = True
-                    self._sync_pause_button_ui()
-                    self._sync_conveyor_permissive()
-
-                    def _ask_reconnect(no=item_no, sku=txt_sku):
-                        ans = messagebox.askretrycancel(
-                            "Komunikasi Printer Terputus",
-                            f"Gagal mengirim data No.{no} ({sku}) ke Printer Omega MX!\n"
-                            f"Koneksi jaringan LAN/TCP ke {self.ip_addr.get()}:{self.ip_port.get()} terputus.\n\n"
-                            f"Periksa kabel LAN atau daya printer, lalu klik 'Retry' untuk mencoba lagi, "
-                            f"atau 'Cancel' untuk menghentikan batch.",
-                            parent=self.root
-                        )
-                        if ans:
-                            self.pause_requested = False
+                    for attempt in range(1, max_retries + 1):
+                        if getattr(self, 'stop_requested', False):
+                            break
+                        reply = self.send_and_read(mfd_payload)
+                        if reply is not None and not reply.startswith("ERROR_CONN:") and not reply.startswith("ERR") and "ERROR" not in reply.upper():
+                            send_success = True
+                            break
                         else:
-                            self.stop_requested = True
-                            self.pause_requested = False
+                            err_detail = reply if reply else "No Reply"
+                            self.log_msg(f"[PRINTER] Upaya {attempt}/{max_retries} kirim No.{item_no} gagal ({err_detail}). Menghubungkan ulang...")
+                            time.sleep(1.0)
+
+                    # Jika tetap gagal setelah 3x percobaan, lakukan Auto-Pause dan beri notifikasi ke operator
+                    if not send_success:
+                        if getattr(self, 'stop_requested', False):
+                            break
+                        self.log_msg(f"[ALARM PRINTER] Komunikasi ke printer terputus pada data No.{item_no}! Batch otomatis di-PAUSE.")
+                        self.pause_requested = True
                         self._sync_pause_button_ui()
                         self._sync_conveyor_permissive()
 
-                    try:
-                        self.root.after(100, _ask_reconnect)
-                    except Exception:
-                        pass
+                        def _ask_reconnect(no=item_no, sku=txt_sku):
+                            ans = messagebox.askretrycancel(
+                                "Komunikasi Printer Terputus",
+                                f"Gagal mengirim data No.{no} ({sku}) ke Printer Omega MX!\n"
+                                f"Koneksi jaringan LAN/TCP ke {self.ip_addr.get()}:{self.ip_port.get()} terputus.\n\n"
+                                f"Periksa kabel LAN atau daya printer, lalu klik 'Retry' untuk mencoba lagi, "
+                                f"atau 'Cancel' untuk menghentikan batch.",
+                                parent=self.root
+                            )
+                            if ans:
+                                self.pause_requested = False
+                            else:
+                                self.stop_requested = True
+                                self.pause_requested = False
+                            self._sync_pause_button_ui()
+                            self._sync_conveyor_permissive()
 
-                    # Tunggu sampai operator memutuskan Retry atau Stop
-                    while getattr(self, 'pause_requested', False):
-                        time.sleep(0.3)
+                        try:
+                            self.root.after(100, _ask_reconnect)
+                        except Exception:
+                            pass
 
-                    if getattr(self, 'stop_requested', False):
-                        break
+                        # Tunggu sampai operator memutuskan Retry atau Stop
+                        while getattr(self, 'pause_requested', False):
+                            time.sleep(0.3)
 
-                    # Coba kirim ulang satu kali
-                    reply = self.send_and_read(mfd_payload)
-                    if reply is None or reply.startswith("ERROR_CONN:") or reply.startswith("ERR") or "ERROR" in reply.upper():
-                        self.log_msg(f"[ERROR FATAL] Tetap gagal mengirim data No.{item_no} (Respon: {reply}). Menghentikan batch.")
-                        break
+                        if getattr(self, 'stop_requested', False):
+                            break
+
+                        # Coba kirim ulang satu kali
+                        reply = self.send_and_read(mfd_payload)
+                        if reply is None or reply.startswith("ERROR_CONN:") or reply.startswith("ERR") or "ERROR" in reply.upper():
+                            self.log_msg(f"[ERROR FATAL] Tetap gagal mengirim data No.{item_no} (Respon: {reply}). Menghentikan batch.")
+                            break
+
+                if not send_success:
+                    break
 
                 # 4. Tambahkan ke waiting_queue software HANYA setelah data berhasil diterima printer!
                 # Catat kupon ke database duplikat secara real-time (T1) agar aman dari crash/listrik padam
@@ -4954,7 +4969,10 @@ class OmegaBatchApp:
                 except Exception:
                     pass
 
-                self.log_msg(f"-> Data {txt_sku} | Coupon: {txt_qr} | Mat: {txt_mat} terkirim ({idx+1}/{self.expected_total_judgments})")
+                if is_preloaded:
+                    self.log_msg(f"-> Data {txt_sku} | Coupon: {txt_qr} | Mat: {txt_mat} aktif dari inisiasi ({idx+1}/{self.expected_total_judgments})")
+                else:
+                    self.log_msg(f"-> Data {txt_sku} | Coupon: {txt_qr} | Mat: {txt_mat} terkirim ({idx+1}/{self.expected_total_judgments})")
                 
                 # Simulasi Auto-Scan QC otomatis bila Mode Simulasi & Auto-Scan aktif
                 if self.check_is_simulation() and self.check_is_auto_judge_sim():
@@ -6201,6 +6219,7 @@ class OmegaBatchApp:
         # Reset counters & gauge
         self.count_ok = 0
         self.count_ng = 0
+        self.preloaded_coupon_qr = None
         self.current_judgments = 0
         self.stat_ok.set("0")
         self.stat_ng.set("0")
