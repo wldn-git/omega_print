@@ -387,6 +387,7 @@ class OmegaBatchApp:
         self.ng_list = []            
         self.is_printing = False    
         self.batch_completed = False 
+        self._completion_handling_active = False
         self.history_records = []
         self.print_cycle = 1 
         self.consecutive_ng_count = 0
@@ -4452,6 +4453,7 @@ class OmegaBatchApp:
         self.is_printing = True
         self.is_spooling = True
         self.batch_completed = False
+        self._completion_handling_active = False
         self.stop_requested = False
         self.pause_requested = False
         self.consecutive_ng_count = 0
@@ -4592,6 +4594,21 @@ class OmegaBatchApp:
             except Exception:
                 pass
 
+    def stop_and_purge_printer(self, log_prefix="PRINTER"):
+        """Menghentikan printer dan membersihkan memory secara aman (STOP -> jeda 5s -> RESET|2 -> CLR) di background thread."""
+        def _do_purge():
+            try:
+                self.log_msg(f"-> [{log_prefix}] Mematikan Mode Print & Membersihkan memory printer (STOP -> RESET|2 -> CLR)...")
+                self.send_and_read("STOP")
+                time.sleep(5.0)
+                self.send_and_read("RESET|2")
+                time.sleep(0.3)
+                self.send_and_read("CLR")
+                self.log_msg(f"-> [{log_prefix}] Memory printer dibersihkan (STOP -> RESET|2 -> CLR).")
+            except Exception as e:
+                self.log_msg(f"-> [{log_prefix} WARNING] Gagal purge buffer printer: {e}")
+        threading.Thread(target=_do_purge, daemon=True).start()
+
     def stop_batch_print(self, skip_confirm=False):
         """Meminta penghentian proses cetak batch oleh operator dan penutupan batch (Option A ver5.0)"""
         is_active = getattr(self, 'is_printing', False) or getattr(self, 'pause_requested', False) or (getattr(self, 'current_judgments', 0) > 0 and not getattr(self, 'batch_completed', False))
@@ -4676,17 +4693,7 @@ class OmegaBatchApp:
             self.log_msg(f"-> [STOP] Batch ditutup. {total_unused} kupon ditandai sebagai UNUSED.")
 
             # 3. Kirim sinyal STOP -> RESET|2 -> CLR ke printer di background thread
-            def _do_stop_and_purge():
-                try:
-                    self.send_and_read("STOP")
-                    time.sleep(5.0)
-                    self.send_and_read("RESET|2")
-                    time.sleep(1.0)
-                    self.send_and_read("CLR")
-                    self.log_msg("-> [PRINTER] Memory printer dibersihkan (STOP -> RESET|2 -> CLR).")
-                except Exception as e:
-                    self.log_msg(f"-> [PRINTER WARNING] Gagal purge buffer printer: {e}")
-            threading.Thread(target=_do_stop_and_purge, daemon=True).start()
+            self.stop_and_purge_printer(log_prefix="STOP")
 
             # 4. Simpan laporan riwayat batch dengan jumlah UNUSED
             self.generate_history_excel(total_unused=total_unused)
@@ -5017,6 +5024,12 @@ class OmegaBatchApp:
             if not is_still_inspecting:
                 self.is_printing = False
                 self.pause_requested = False
+                if not getattr(self, 'stop_requested', False) and not getattr(self, 'batch_completed', False):
+                    self.batch_completed = True
+                    try:
+                        self.root.after(0, self.check_completion)
+                    except Exception:
+                        pass
             else:
                 self.log_msg("-> Seluruh antrean data terkirim ke printer. Batch tetap AKTIF (RUNNING) menunggu proses Scan/QC konveyor...")
             try:
@@ -5739,27 +5752,52 @@ class OmegaBatchApp:
         """Verifikasi akhir setelah semua ter-scan (dijalankan di background thread - S2)"""
         self.log_msg("-> Seluruh data telah di-Scan! Memvalidasi CSTATUS printer di background...")
         def _worker_finalize():
-            time.sleep(1) # Jeda agar mesin sempat update memori CSTATUS nya
-            current_count = self.get_current_print_count()
-            if current_count >= self.expected_total_judgments:
-                self.log_msg(f"   [V] PRINTER MATCH! (CSTATUS: {current_count} == Load: {self.expected_total_judgments})")
-            else:
-                self.log_msg(f"   [!] WARNING: CSTATUS Mesin ({current_count}) lebih kecil dari target ({self.expected_total_judgments}).")
-            self.batch_completed = True
             try:
-                self.root.after(0, self.check_completion)
-            except Exception:
-                pass
+                time.sleep(1) # Jeda agar mesin sempat update memori CSTATUS nya
+                current_count = self.get_current_print_count()
+                if current_count >= self.expected_total_judgments:
+                    self.log_msg(f"   [V] PRINTER MATCH! (CSTATUS: {current_count} == Load: {self.expected_total_judgments})")
+                else:
+                    self.log_msg(f"   [!] WARNING: CSTATUS Mesin ({current_count}) lebih kecil dari target ({self.expected_total_judgments}).")
+            except Exception as e_fin:
+                self.log_msg(f"   [!] Gagal verifikasi CSTATUS mesin: {e_fin}")
+            finally:
+                self.batch_completed = True
+                try:
+                    self.root.after(0, self.check_completion)
+                except Exception:
+                    pass
 
         threading.Thread(target=_worker_finalize, daemon=True).start()
 
     def check_completion(self):
-        if self.batch_completed and len(self.waiting_queue) == 0:
-            self.log_msg("=== BATCH PRODUKSI SELESAI ===")
-            self.is_printing = False
-            self.pause_requested = False
-            self.generate_history_excel(total_unused=0)
-            self._restore_print_buttons()
+        if not getattr(self, 'batch_completed', False):
+            return
+        if len(getattr(self, 'waiting_queue', [])) > 0:
+            # Antrean transit belum kosong sempurna, cek lagi dalam 300 ms
+            try:
+                self.root.after(300, self.check_completion)
+            except Exception:
+                pass
+            return
+
+        if getattr(self, '_completion_handling_active', False):
+            return
+        self._completion_handling_active = True
+
+        self.log_msg("=== BATCH PRODUKSI SELESAI ===")
+        self.is_printing = False
+        self.pause_requested = False
+        self.set_system_status("STOPPED")
+        self._sync_pause_button_ui()
+        self._sync_conveyor_permissive()
+
+        # 1. Hentikan printer & bersihkan memory secara aman di background thread (STOP -> 5s -> RESET|2 -> CLR)
+        self.stop_and_purge_printer(log_prefix="BATCH SELESAI")
+
+        # 2. Simpan laporan riwayat batch
+        self.generate_history_excel(total_unused=0)
+        self._restore_print_buttons()
 
     # ==========================================
     # 7. EXPORT EXCEL HISTORY & SMART FOLDER
@@ -5865,16 +5903,6 @@ class OmegaBatchApp:
                             else:
                                 self.log_msg(f"[API WARNING] Gagal sinkronisasi batch ke Sistem Utama: {res}")
                         threading.Thread(target=_send_batch_api, daemon=True).start()
-
-                    # --- STOP, RESET|2 & CLR SETELAH HISTORY TERSIMPAN DI BACKGROUND ---
-                    def _printer_cleanup():
-                        self.log_msg("-> Mematikan Mode Print & Membersihkan memory printer (STOP -> RESET|2 -> CLR)...")
-                        self.send_and_read("STOP")
-                        time.sleep(5.0)
-                        self.send_and_read("RESET|2")
-                        time.sleep(0.3)
-                        self.send_and_read("CLR")
-                    threading.Thread(target=_printer_cleanup, daemon=True).start()
 
                     # Hapus data batch yang selesai dari antrean master (ver5.0)
                     if po_cur and batch_cur:

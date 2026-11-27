@@ -253,20 +253,63 @@ class TestVer65Buffer3AndInit(unittest.TestCase):
         self.app.send_and_read = mock_send
         self.app.is_printing = True
 
-        with patch('time.sleep', side_effect=mock_sleep), \
+        with patch('main.time.sleep', side_effect=mock_sleep), \
+             patch('time.sleep', side_effect=mock_sleep), \
              patch.object(self.app, 'generate_history_excel'), \
              patch.object(self.app, '_restore_print_buttons'), \
              patch('tkinter.messagebox.askyesno', return_value=True):
             self.app.stop_batch_print()
 
-        # Wait briefly for daemon thread _do_stop_and_purge
-        for _ in range(30):
-            original_sleep(0.05)
-            if len(sent_commands) >= 3:
-                break
+            # Wait briefly for daemon thread _do_stop_and_purge while patch is active
+            for _ in range(30):
+                original_sleep(0.05)
+                if len(sent_commands) >= 3:
+                    break
 
         self.assertEqual(sent_commands, ["STOP", "RESET|2", "CLR"])
         self.assertIn(5.0, sleep_calls, "Delay between STOP and RESET|2 must be 5.0 seconds")
+        for cmd in raw_commands:
+            self.assertFalse(cmd.endswith("\r\n"))
+            self.assertFalse(cmd.endswith("\n"))
+
+    def test_natural_batch_completion_stops_printer(self):
+        """Verify natural batch completion (batch completed and queue empty) triggers STOP -> (5s) -> RESET|2 -> CLR."""
+        sent_commands = []
+        raw_commands = []
+        sleep_calls = []
+        original_sleep = time.sleep
+
+        def mock_send(cmd):
+            raw_commands.append(cmd)
+            sent_commands.append(cmd.strip())
+            return "OK"
+
+        def mock_sleep(secs):
+            sleep_calls.append(secs)
+            original_sleep(0.01)
+
+        self.app.send_and_read = mock_send
+        self.app.is_printing = True
+        self.app.batch_completed = True
+        self.app.waiting_queue.clear()
+        self.app._completion_handling_active = False
+
+        with patch('main.time.sleep', side_effect=mock_sleep), \
+             patch('time.sleep', side_effect=mock_sleep), \
+             patch.object(self.app, 'generate_history_excel'), \
+             patch.object(self.app, '_restore_print_buttons'):
+            self.app.check_completion()
+
+            # Wait briefly for daemon thread stop_and_purge_printer while patch is active
+            for _ in range(30):
+                original_sleep(0.05)
+                if len(sent_commands) >= 3:
+                    break
+
+        self.assertEqual(sent_commands, ["STOP", "RESET|2", "CLR"])
+        self.assertIn(5.0, sleep_calls, "Delay between STOP and RESET|2 must be 5.0 seconds")
+        self.assertFalse(self.app.is_printing)
+        self.assertEqual(self.app.active_sys_status, "READY")
         for cmd in raw_commands:
             self.assertFalse(cmd.endswith("\r\n"))
             self.assertFalse(cmd.endswith("\n"))
