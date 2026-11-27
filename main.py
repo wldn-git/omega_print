@@ -4103,14 +4103,14 @@ class OmegaBatchApp:
         self.is_auto_starting = True
         try:
             if not getattr(self, 'is_printing', False):
-                # 1. CLR: Membersihkan buffer residu dari batch sebelumnya
-                self.log_msg("-> [Auto-Start] 1. Membersihkan buffer printer (CLR)...")
-                self.send_and_read("CLR")
+                # 1. RESET|2: Mereset counter printout fisik
+                self.log_msg("-> [Auto-Start] 1. Mereset counter print (RESET|2)...")
+                self.send_and_read("RESET|2")
                 time.sleep(0.3)
 
-                # 2. RESET|2: Mereset counter printout fisik
-                self.log_msg("-> [Auto-Start] 2. Mereset counter print (RESET|2)...")
-                self.send_and_read("RESET|2")
+                # 2. CLR: Membersihkan buffer residu dari batch sebelumnya
+                self.log_msg("-> [Auto-Start] 2. Membersihkan buffer printer (CLR)...")
+                self.send_and_read("CLR")
                 time.sleep(0.3)
 
                 # 3. MFD: Mengirim Kupon #1 ke printer
@@ -4128,7 +4128,7 @@ class OmegaBatchApp:
                     f_mat = r.get("mat", "-")
 
                 if f_qr and f_qr != "-":
-                    init_mfd = f"MFD|SKU01:{f_sku}|QRC02:{f_qr}|MAT03:{f_mat}\r\n"
+                    init_mfd = f"MFD|SKU01:{f_sku}|QRC02:{f_qr}|MAT03:{f_mat}"
                     self.log_msg(f"-> [Auto-Start] 3. Mengirim Kupon #1 ({f_qr}) ke printer...")
                     mfd_reply = self.send_and_read(init_mfd)
                     if mfd_reply and not mfd_reply.startswith("ERROR_CONN:") and "ERR" not in mfd_reply.upper():
@@ -4675,15 +4675,15 @@ class OmegaBatchApp:
             self.update_queue_ui()
             self.log_msg(f"-> [STOP] Batch ditutup. {total_unused} kupon ditandai sebagai UNUSED.")
 
-            # 3. Kirim sinyal STOP -> CLR -> RESET|2 ke printer di background thread
+            # 3. Kirim sinyal STOP -> RESET|2 -> CLR ke printer di background thread
             def _do_stop_and_purge():
                 try:
                     self.send_and_read("STOP")
                     time.sleep(0.3)
-                    self.send_and_read("CLR")
-                    time.sleep(0.3)
                     self.send_and_read("RESET|2")
-                    self.log_msg("-> [PRINTER] Memory printer dibersihkan (STOP -> CLR -> RESET|2).")
+                    time.sleep(0.3)
+                    self.send_and_read("CLR")
+                    self.log_msg("-> [PRINTER] Memory printer dibersihkan (STOP -> RESET|2 -> CLR).")
                 except Exception as e:
                     self.log_msg(f"-> [PRINTER WARNING] Gagal purge buffer printer: {e}")
             threading.Thread(target=_do_stop_and_purge, daemon=True).start()
@@ -4883,7 +4883,7 @@ class OmegaBatchApp:
                     self.preloaded_coupon_qr = None
                     send_success = True
                 else:
-                    mfd_payload = f"MFD|SKU01:{txt_sku}|QRC02:{txt_qr}|MAT03:{txt_mat}\r\n"
+                    mfd_payload = f"MFD|SKU01:{txt_sku}|QRC02:{txt_qr}|MAT03:{txt_mat}"
                     send_success = False
                     max_retries = 3
 
@@ -5000,7 +5000,7 @@ class OmegaBatchApp:
 
                 if not getattr(self, 'stop_requested', False):
                     self.log_msg("-> Seluruh kardus selesai dinilai. Mengatur Layar Printer ke Tampilan COMPLETE...")
-                    complete_payload = "MFD|SKU01:COMPLETE|QRC02:Semua QR Terkirim|MAT03:xxxxxxxxx\r\n"
+                    complete_payload = "MFD|SKU01:COMPLETE|QRC02:Semua QR Terkirim|MAT03:xxxxxxxxx"
                     self.send_and_read(complete_payload)
                     self.log_msg("INFO: Menunggu proses finalisasi batch...")
 
@@ -5866,14 +5866,14 @@ class OmegaBatchApp:
                                 self.log_msg(f"[API WARNING] Gagal sinkronisasi batch ke Sistem Utama: {res}")
                         threading.Thread(target=_send_batch_api, daemon=True).start()
 
-                    # --- STOP & CLR SETELAH HISTORY TERSIMPAN DI BACKGROUND ---
+                    # --- STOP, RESET|2 & CLR SETELAH HISTORY TERSIMPAN DI BACKGROUND ---
                     def _printer_cleanup():
-                        self.log_msg("-> Mematikan Mode Print & Membersihkan memory printer (STOP -> CLR -> RESET|2)...")
+                        self.log_msg("-> Mematikan Mode Print & Membersihkan memory printer (STOP -> RESET|2 -> CLR)...")
                         self.send_and_read("STOP")
                         time.sleep(0.3)
-                        self.send_and_read("CLR")
-                        time.sleep(0.3)
                         self.send_and_read("RESET|2")
+                        time.sleep(0.3)
+                        self.send_and_read("CLR")
                     threading.Thread(target=_printer_cleanup, daemon=True).start()
 
                     # Hapus data batch yang selesai dari antrean master (ver5.0)
