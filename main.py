@@ -394,7 +394,7 @@ class OmegaBatchApp:
         self.current_judgments = 0
         self.expected_total_judgments = 0
         self.pause_requested = False
-        self.max_queue_transit = 1  # 1-by-1 Just-In-Time buffer: printer hanya menampung 1 kupon per kardus (mencegah overwrite template)
+        self.max_queue_transit = 3  # Konsep buffer 3 printer: menampung hingga 3 kardus in-transit
         self.printer_connected = False
         self.modbus_connected = False
         self.active_tab = None
@@ -4097,29 +4097,21 @@ class OmegaBatchApp:
                 self.log_msg(f"ERROR Load File: {str(e)}")
 
     def auto_start_printer(self):
-        """Membangunkan mesin saat Load File/Batch berhasil dan sinkronisasi Kupon #1 (Berjalan di background thread - S6)"""
+        """Inisialisasi printer saat Load File/Batch berhasil (Berjalan di background thread - S6)"""
         self.is_auto_starting = True
         try:
-            self.log_msg("-> [Auto-Start] Mengecek status printer di belakang layar...")
-            stat_reply = self.send_and_read("STATUS")
-            
-            # PERBAIKAN: Deteksi STATUS|0 sebagai STOP
-            if stat_reply and ("STOP" in stat_reply.upper() or "STATUS|0" in stat_reply):
-                self.log_msg("   [!] Printer posisi STOP. Mengirim perintah START...")
-                self.send_and_read("START")
-                time.sleep(1)
-            else:
-                self.log_msg(f"   [V] Printer sudah posisi PLAY/RUN. (Reply: {stat_reply})")
-                time.sleep(0.5)
-                
             if not getattr(self, 'is_printing', False):
-                self.log_msg("-> [Auto-Start] Membersihkan buffer & reset counter (CLR -> RESET|2)...")
+                # 1. CLR: Membersihkan buffer residu dari batch sebelumnya
+                self.log_msg("-> [Auto-Start] 1. Membersihkan buffer printer (CLR)...")
                 self.send_and_read("CLR")
                 time.sleep(0.3)
+
+                # 2. RESET|2: Mereset counter printout fisik
+                self.log_msg("-> [Auto-Start] 2. Mereset counter print (RESET|2)...")
                 self.send_and_read("RESET|2")
                 time.sleep(0.3)
 
-                # Kirim MFD Kupon #1 agar layar LCD printer sinkron seketika dengan batch baru!
+                # 3. MFD: Mengirim Kupon #1 ke printer
                 f_sku, f_qr, f_mat = None, None, None
                 if hasattr(self, 'raw_master_batch_data') and self.raw_master_batch_data:
                     first_row = self.raw_master_batch_data[0]
@@ -4135,8 +4127,20 @@ class OmegaBatchApp:
 
                 if f_qr and f_qr != "-":
                     init_mfd = f"MFD|SKU01:{f_sku}|QRC02:{f_qr}|MAT03:{f_mat}\r\n"
-                    self.log_msg(f"-> [Auto-Start] Sinkronisasi Kupon #1 ({f_qr}) ke layar printer...")
+                    self.log_msg(f"-> [Auto-Start] 3. Mengirim Kupon #1 ({f_qr}) ke printer...")
                     self.send_and_read(init_mfd)
+                    time.sleep(0.3)
+
+                # 4. STATUS: Memastikan printer hidup & dalam mode PLAY (jika posisi STOP, kirim START)
+                self.log_msg("-> [Auto-Start] 4. Memeriksa status printer (STATUS)...")
+                stat_reply = self.send_and_read("STATUS")
+                if stat_reply and ("STOP" in stat_reply.upper() or "STATUS|0" in stat_reply):
+                    self.log_msg("   [!] Printer posisi STOP. Mengirim perintah START...")
+                    self.send_and_read("START")
+                    time.sleep(1.0)
+                else:
+                    self.log_msg(f"   [V] Printer sudah posisi PLAY/RUN. (Reply: {stat_reply})")
+                    time.sleep(0.5)
         finally:
             self.is_auto_starting = False
 
@@ -4801,14 +4805,8 @@ class OmegaBatchApp:
             except Exception as e_sess:
                 print(f"[SESSION START ERROR] {e_sess}")
 
-            # Eksekusi pemanasan / start mesin dengan jeda aman antar-perintah
-            self.send_and_read("CLR")
-            time.sleep(0.3)
-            self.send_and_read("RESET|2")
-            time.sleep(0.3)
-            self.send_and_read("START")
-            self.log_msg("-> [!] Trigger START dikirim (Mesin running).")
-            time.sleep(0.5)
+            # Tahap start print: Tidak mengirim command ke printer, cukup ubah status mesin ke RUNNING
+            self.log_msg("-> [!] Memulai batch printing (Mesin running).")
 
             # Loop background otomatis scan QC untuk mode simulasi bila Auto-Scan QC aktif
             if self.check_is_simulation():
@@ -4827,7 +4825,7 @@ class OmegaBatchApp:
 
             for idx, item in enumerate(items_to_print):
                 # 1. Backpressure Control: Tunggu jika antrean in-transit sudah mencapai batas maksimum (mencegah overflow buffer)
-                max_queue = 50 if self.check_is_simulation() else getattr(self, 'max_queue_transit', 1)
+                max_queue = 50 if self.check_is_simulation() else getattr(self, 'max_queue_transit', 3)
                 while len(self.waiting_queue) >= max_queue:
                     if getattr(self, 'stop_requested', False):
                         break
@@ -4857,18 +4855,20 @@ class OmegaBatchApp:
                     txt_qr  = str(val[2])
                     txt_mat = str(val[3])
 
-                # Update live card Sedang Diproses dengan status SEDANG CETAK untuk kupon yang aktif dikirim ke printer
-                def _upd_card_printing(c=txt_qr, no=item_no, tot=self.expected_total_judgments, b=getattr(self, 'selected_batch', '-'), s=txt_sku, m=txt_mat):
-                    self.update_active_coupon_display(
-                        coupon=c, order=no, total=tot, batch=b, sku=s, material=m,
-                        status=tr("status_printing"),
-                        r1="-",
-                        r2="-"
-                    )
-                try:
-                    self.root.after(0, _upd_card_printing)
-                except Exception:
-                    pass
+                # Update live card Sedang Diproses dengan status SEDANG CETAK hanya untuk kupon pertama saat antrean mulai berjalan
+                # Kardus berikutnya akan diperbarui secara sinkron oleh simulate_judge saat kardus terdepan selesai dinilai
+                if idx == 0:
+                    def _upd_card_printing(c=txt_qr, no=item_no, tot=self.expected_total_judgments, b=getattr(self, 'selected_batch', '-'), s=txt_sku, m=txt_mat):
+                        self.update_active_coupon_display(
+                            coupon=c, order=no, total=tot, batch=b, sku=s, material=m,
+                            status=tr("status_printing"),
+                            r1="-",
+                            r2="-"
+                        )
+                    try:
+                        self.root.after(0, _upd_card_printing)
+                    except Exception:
+                        pass
 
                 # 3. Kirim MFD ke Printer dengan Auto-Retry & Auto-Pause jika jaringan terputus
                 mfd_payload = f"MFD|SKU01:{txt_sku}|QRC02:{txt_qr}|MAT03:{txt_mat}\r\n"
