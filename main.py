@@ -4350,7 +4350,7 @@ class OmegaBatchApp:
         return reply
 
     def get_current_print_count(self):
-        """Meneruskan permintaan hitungan ke modul printer_omega.py"""
+        """Meneruskan permintaan hitungan ke modul printer_omega.py via send_and_read"""
         try:
             is_sim = self.check_is_simulation()
         except Exception:
@@ -4359,14 +4359,18 @@ class OmegaBatchApp:
         if is_sim:
             return getattr(self, 'current_judgments', 0)
 
-        try:
-            ip = self.ip_addr.get()
-            port = self.ip_port.get()
-        except Exception:
-            ip = "192.168.1.100"
-            port = "6007"
-
-        return self.printer.get_current_print_count(ip, port) 
+        reply = self.send_and_read("CSTATUS")
+        if reply and "CSTATUS|" in reply:
+            try:
+                data_part = reply.split("|")[1]
+                parts = [p.strip() for p in data_part.split(",") if p.strip()]
+                # Format: CSTATUS|0,239 atau CSTATUS|239,0 atau CSTATUS|239
+                if len(parts) >= 2 and parts[1].isdigit() and int(parts[0]) == 0 and int(parts[1]) > 0:
+                    return int(parts[1])
+                return int(parts[0])
+            except Exception:
+                pass
+        return -1 
   
     def run_batch_print(self):
         if getattr(self, '_warmup_timer_id', None) is not None and getattr(self, '_warmup_remaining', 0) > 0:
@@ -4602,7 +4606,7 @@ class OmegaBatchApp:
                 self.send_and_read("STOP")
                 time.sleep(5.0)
                 self.send_and_read("RESET|2")
-                time.sleep(0.3)
+                time.sleep(1.0)
                 self.send_and_read("CLR")
                 self.log_msg(f"-> [{log_prefix}] Memory printer dibersihkan (STOP -> RESET|2 -> CLR).")
             except Exception as e:
@@ -5024,12 +5028,6 @@ class OmegaBatchApp:
             if not is_still_inspecting:
                 self.is_printing = False
                 self.pause_requested = False
-                if not getattr(self, 'stop_requested', False) and not getattr(self, 'batch_completed', False):
-                    self.batch_completed = True
-                    try:
-                        self.root.after(0, self.check_completion)
-                    except Exception:
-                        pass
             else:
                 self.log_msg("-> Seluruh antrean data terkirim ke printer. Batch tetap AKTIF (RUNNING) menunggu proses Scan/QC konveyor...")
             try:
@@ -5749,24 +5747,49 @@ class OmegaBatchApp:
         self.root.after(100, _show_dialog)
 
     def finalize_batch(self):
-        """Verifikasi akhir setelah semua ter-scan (dijalankan di background thread - S2)"""
-        self.log_msg("-> Seluruh data telah di-Scan! Memvalidasi CSTATUS printer di background...")
+        """Verifikasi akhir setelah semua ter-scan (dijalankan di background thread secara sekuensial - Kondisi B)"""
+        self.log_msg("-> Seluruh data telah di-Scan! Memulai finalisasi printer di background...")
         def _worker_finalize():
             try:
-                time.sleep(1) # Jeda agar mesin sempat update memori CSTATUS nya
+                # 4.a Jeda 1.0 detik agar print fisik kardus terakhir selesai
+                time.sleep(1.0)
+
+                # 4.b Kirim CSTATUS untuk validasi counter printout fisik
+                self.log_msg("-> [FINALISASI] 1. Memeriksa counter cetak fisik printer (CSTATUS)...")
                 current_count = self.get_current_print_count()
                 if current_count >= self.expected_total_judgments:
                     self.log_msg(f"   [V] PRINTER MATCH! (CSTATUS: {current_count} == Load: {self.expected_total_judgments})")
                 else:
                     self.log_msg(f"   [!] WARNING: CSTATUS Mesin ({current_count}) lebih kecil dari target ({self.expected_total_judgments}).")
+
+                # 4.c Jeda 2.0 detik dari CSTATUS ke STOP
+                time.sleep(2.0)
+
+                # 4.d Kirim STOP ke printer
+                self.log_msg("-> [FINALISASI] 2. Menghentikan printer (STOP)...")
+                self.send_and_read("STOP")
+
+                # 4.e Jeda 5.0 detik agar printer menyelesaikan transisi ke mode STOP
+                time.sleep(5.0)
+
+                # 4.f Kirim RESET|2 ke printer (berhasil karena printer sudah STOP)
+                self.log_msg("-> [FINALISASI] 3. Mereset counter print (RESET|2)...")
+                self.send_and_read("RESET|2")
+
+                # 4.g Jeda 1.0 detik
+                time.sleep(1.0)
+
+                # 4.h Kirim CLR ke printer (membersihkan buffer total saat posisi STOP)
+                self.log_msg("-> [FINALISASI] 4. Membersihkan buffer printer (CLR)...")
+                self.send_and_read("CLR")
+                self.log_msg("-> [FINALISASI] Seluruh tahapan pembersihan printer berhasil.")
+
             except Exception as e_fin:
-                self.log_msg(f"   [!] Gagal verifikasi CSTATUS mesin: {e_fin}")
+                self.log_msg(f"   [!] Error saat finalisasi printer: {e_fin}")
             finally:
+                # 5. HANYA SETELAH langkah 4 selesai sempurna: Panggil check_completion()
                 self.batch_completed = True
-                try:
-                    self.root.after(0, self.check_completion)
-                except Exception:
-                    pass
+                self.schedule_gui_callback(self.check_completion)
 
         threading.Thread(target=_worker_finalize, daemon=True).start()
 
@@ -5788,14 +5811,11 @@ class OmegaBatchApp:
         self.log_msg("=== BATCH PRODUKSI SELESAI ===")
         self.is_printing = False
         self.pause_requested = False
-        self.set_system_status("STOPPED")
+        self.set_system_status("READY")
         self._sync_pause_button_ui()
         self._sync_conveyor_permissive()
 
-        # 1. Hentikan printer & bersihkan memory secara aman di background thread (STOP -> 5s -> RESET|2 -> CLR)
-        self.stop_and_purge_printer(log_prefix="BATCH SELESAI")
-
-        # 2. Simpan laporan riwayat batch
+        # Simpan laporan riwayat batch & tampilkan dialog interaktif hasil ke operator
         self.generate_history_excel(total_unused=0)
         self._restore_print_buttons()
 
