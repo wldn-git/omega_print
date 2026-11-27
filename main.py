@@ -394,7 +394,7 @@ class OmegaBatchApp:
         self.current_judgments = 0
         self.expected_total_judgments = 0
         self.pause_requested = False
-        self.max_queue_transit = 3  # Bentang 1.4 m dengan box 60 cm memuat maksimal 2-3 kardus in-transit 
+        self.max_queue_transit = 1  # 1-by-1 Just-In-Time buffer: printer hanya menampung 1 kupon per kardus (mencegah overwrite template)
         self.printer_connected = False
         self.modbus_connected = False
         self.active_tab = None
@@ -4097,7 +4097,7 @@ class OmegaBatchApp:
                 self.log_msg(f"ERROR Load File: {str(e)}")
 
     def auto_start_printer(self):
-        """Membangunkan mesin saat Load File berhasil (Berjalan di background thread - S6)"""
+        """Membangunkan mesin saat Load File/Batch berhasil dan sinkronisasi Kupon #1 (Berjalan di background thread - S6)"""
         self.is_auto_starting = True
         try:
             self.log_msg("-> [Auto-Start] Mengecek status printer di belakang layar...")
@@ -4113,8 +4113,30 @@ class OmegaBatchApp:
                 time.sleep(0.5)
                 
             if not getattr(self, 'is_printing', False):
-                self.log_msg("-> [Auto-Start] Mereset Counter Print (RESET|2)...")
+                self.log_msg("-> [Auto-Start] Membersihkan buffer & reset counter (CLR -> RESET|2)...")
+                self.send_and_read("CLR")
+                time.sleep(0.3)
                 self.send_and_read("RESET|2")
+                time.sleep(0.3)
+
+                # Kirim MFD Kupon #1 agar layar LCD printer sinkron seketika dengan batch baru!
+                f_sku, f_qr, f_mat = None, None, None
+                if hasattr(self, 'raw_master_batch_data') and self.raw_master_batch_data:
+                    first_row = self.raw_master_batch_data[0]
+                    f_sku = first_row.get("SKU", "-")
+                    f_qr  = first_row.get("Coupon", "-")
+                    f_mat = first_row.get("Material", "-")
+                elif hasattr(self, 'table_items_data') and self.table_items_data:
+                    first_k = next(iter(self.table_items_data))
+                    r = self.table_items_data[first_k]
+                    f_sku = r.get("sku", "-")
+                    f_qr  = r.get("qr", "-")
+                    f_mat = r.get("mat", "-")
+
+                if f_qr and f_qr != "-":
+                    init_mfd = f"MFD|SKU01:{f_sku}|QRC02:{f_qr}|MAT03:{f_mat}\r\n"
+                    self.log_msg(f"-> [Auto-Start] Sinkronisasi Kupon #1 ({f_qr}) ke layar printer...")
+                    self.send_and_read(init_mfd)
         finally:
             self.is_auto_starting = False
 
@@ -4805,7 +4827,7 @@ class OmegaBatchApp:
 
             for idx, item in enumerate(items_to_print):
                 # 1. Backpressure Control: Tunggu jika antrean in-transit sudah mencapai batas maksimum (mencegah overflow buffer)
-                max_queue = 50 if self.check_is_simulation() else getattr(self, 'max_queue_transit', 10)
+                max_queue = 50 if self.check_is_simulation() else getattr(self, 'max_queue_transit', 1)
                 while len(self.waiting_queue) >= max_queue:
                     if getattr(self, 'stop_requested', False):
                         break
@@ -4835,20 +4857,18 @@ class OmegaBatchApp:
                     txt_qr  = str(val[2])
                     txt_mat = str(val[3])
 
-                # Update live card Sedang Diproses dengan status SEDANG CETAK hanya untuk kupon pertama saat antrean mulai berjalan
-                # Kardus berikutnya akan diperbarui secara sinkron oleh simulate_judge saat kardus terdepan selesai dinilai
-                if idx == 0:
-                    def _upd_card_printing(c=txt_qr, no=item_no, tot=self.expected_total_judgments, b=getattr(self, 'selected_batch', '-'), s=txt_sku, m=txt_mat):
-                        self.update_active_coupon_display(
-                            coupon=c, order=no, total=tot, batch=b, sku=s, material=m,
-                            status=tr("status_printing"),
-                            r1="-",
-                            r2="-"
-                        )
-                    try:
-                        self.root.after(0, _upd_card_printing)
-                    except Exception:
-                        pass
+                # Update live card Sedang Diproses dengan status SEDANG CETAK untuk kupon yang aktif dikirim ke printer
+                def _upd_card_printing(c=txt_qr, no=item_no, tot=self.expected_total_judgments, b=getattr(self, 'selected_batch', '-'), s=txt_sku, m=txt_mat):
+                    self.update_active_coupon_display(
+                        coupon=c, order=no, total=tot, batch=b, sku=s, material=m,
+                        status=tr("status_printing"),
+                        r1="-",
+                        r2="-"
+                    )
+                try:
+                    self.root.after(0, _upd_card_printing)
+                except Exception:
+                    pass
 
                 # 3. Kirim MFD ke Printer dengan Auto-Retry & Auto-Pause jika jaringan terputus
                 mfd_payload = f"MFD|SKU01:{txt_sku}|QRC02:{txt_qr}|MAT03:{txt_mat}\r\n"
@@ -4914,7 +4934,8 @@ class OmegaBatchApp:
                 # 4. Tambahkan ke waiting_queue software HANYA setelah data berhasil diterima printer!
                 # Catat kupon ke database duplikat secara real-time (T1) agar aman dari crash/listrik padam
                 self.data_manager.record_single_coupon(txt_qr, source_file=self.current_filename)
-                def _add_to_queue(it=item):
+                self.waiting_queue.append(item)
+                def _update_tree_queue(it=item):
                     try:
                         if it in self.tree.get_children():
                             self.tree.item(it, tags=('waiting',))
@@ -4925,12 +4946,11 @@ class OmegaBatchApp:
                             self.table_items_data[it]['status'] = st_txt
                             self.table_items_data[it]['status_key'] = "st_in_queue"
                             self.table_items_data[it]['status_args'] = {}
-                        self.waiting_queue.append(it)
                         self.update_queue_ui()
                     except Exception:
                         pass
                 try:
-                    self.root.after(0, _add_to_queue)
+                    self.root.after(0, _update_tree_queue)
                 except Exception:
                     pass
 
@@ -4950,20 +4970,21 @@ class OmegaBatchApp:
                 time.sleep(0.4) # Jeda antar-cetak terkontrol
 
             if not getattr(self, 'stop_requested', False):
-                self.log_msg("-> Semua antrean masuk. Mengatur Layar Printer ke Tampilan COMPLETE...")
-                complete_payload = "MFD|SKU01:COMPLETE|QRC02:Semua QR Terkirim|MAT03:xxxxxxxxx\r\n"
-                self.send_and_read(complete_payload)
-                self.log_msg("INFO: Menunggu proses Scan/Judgement selesai...")
+                self.log_msg("-> Semua data batch telah terkirim ke printer. Menunggu proses scan/judgement kardus terakhir...")
+                # Tunggu hingga semua kardus di waiting_queue selesai dinilai oleh scanner sebelum mengubah layar printer ke COMPLETE
+                while self.waiting_queue and not getattr(self, 'stop_requested', False):
+                    time.sleep(0.3)
+                    if self.check_is_simulation() and self.check_is_auto_judge_sim():
+                        try:
+                            self.root.after(0, lambda: self.simulate_judge(True))
+                        except Exception:
+                            pass
 
-                # Di mode simulasi auto-scan, selesaikan sisa kardus di lintasan sampai antrean tuntas
-                if self.check_is_simulation() and self.check_is_auto_judge_sim():
-                    while self.waiting_queue and not getattr(self, 'stop_requested', False):
-                        time.sleep(0.6)
-                        if self.waiting_queue:
-                            try:
-                                self.root.after(0, lambda: self.simulate_judge(True))
-                            except Exception:
-                                pass
+                if not getattr(self, 'stop_requested', False):
+                    self.log_msg("-> Seluruh kardus selesai dinilai. Mengatur Layar Printer ke Tampilan COMPLETE...")
+                    complete_payload = "MFD|SKU01:COMPLETE|QRC02:Semua QR Terkirim|MAT03:xxxxxxxxx\r\n"
+                    self.send_and_read(complete_payload)
+                    self.log_msg("INFO: Menunggu proses finalisasi batch...")
 
         except Exception as e:
             self.log_msg(f"ERROR saat proses cetak batch: {e}")
