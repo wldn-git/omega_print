@@ -28,8 +28,12 @@ class TestVer65Buffer3AndInit(unittest.TestCase):
         with patch('main.LoginDialog'), \
              patch.object(main.OmegaBatchApp, 'start_api_server'), \
              patch.object(main.OmegaBatchApp, 'auto_connect_hardware_on_startup'), \
-             patch.object(main.OmegaBatchApp, 'check_interrupted_session_on_startup'):
+             patch.object(main.OmegaBatchApp, 'check_interrupted_session_on_startup'), \
+             patch.object(main.OmegaBatchApp, '_start_ink_polling_thread'), \
+             patch.object(main.OmegaBatchApp, '_start_hardware_watchdog_thread'):
             self.app = main.OmegaBatchApp(self.root)
+            self.app.printer.check_status = lambda ip, port: (True, 'OK')
+            self.app.printer.get_ink_levels = lambda ip, port: [100.0, 100.0]
 
     def test_max_queue_transit_defaults_to_3(self):
         """Verify max_queue_transit is initialized to 3 for buffer-3 printing."""
@@ -163,9 +167,10 @@ class TestVer65Buffer3AndInit(unittest.TestCase):
         self.assertIn("MFD|SKU01:SKU_1|QRC02:COUPON_4|MAT03:MAT_4", sent_commands)
 
         # Cleanly judge remaining boxes
-        self.app.simulate_judge(is_ok=True, side1_val="COUPON_2", side2_val="COUPON_2")
-        self.app.simulate_judge(is_ok=True, side1_val="COUPON_3", side2_val="COUPON_3")
-        self.app.simulate_judge(is_ok=True, side1_val="COUPON_4", side2_val="COUPON_4")
+        with patch.object(self.app, 'finalize_batch'):
+            self.app.simulate_judge(is_ok=True, side1_val="COUPON_2", side2_val="COUPON_2")
+            self.app.simulate_judge(is_ok=True, side1_val="COUPON_3", side2_val="COUPON_3")
+            self.app.simulate_judge(is_ok=True, side1_val="COUPON_4", side2_val="COUPON_4")
         self.root.update()
         t.join(timeout=2.0)
 
@@ -228,9 +233,10 @@ class TestVer65Buffer3AndInit(unittest.TestCase):
         self.assertIn("MFD|SKU01:NK 6172|QRC02:3XJHJ6AZ|MAT03:MAT_03", sent_commands)
 
         # Clean up
-        self.app.simulate_judge(is_ok=True, side1_val="3XAHNTE9", side2_val="3XAHNTE9")
-        self.app.simulate_judge(is_ok=True, side1_val="3X63GCJZ", side2_val="3X63GCJZ")
-        self.app.simulate_judge(is_ok=True, side1_val="3XJHJ6AZ", side2_val="3XJHJ6AZ")
+        with patch.object(self.app, 'finalize_batch'):
+            self.app.simulate_judge(is_ok=True, side1_val="3XAHNTE9", side2_val="3XAHNTE9")
+            self.app.simulate_judge(is_ok=True, side1_val="3X63GCJZ", side2_val="3X63GCJZ")
+            self.app.simulate_judge(is_ok=True, side1_val="3XJHJ6AZ", side2_val="3XJHJ6AZ")
         self.root.update()
         t.join(timeout=2.0)
 
@@ -320,6 +326,7 @@ class TestVer65Buffer3AndInit(unittest.TestCase):
         self.assertFalse(self.app.is_printing)
         self.assertTrue(self.app.batch_completed)
         self.assertEqual(self.app.active_sys_status, "READY")
+        self.assertIsNone(getattr(self.app, '_dlg_finalizing', None), "Modal finalisasi harus otomatis tertutup saat selesai")
         for cmd in raw_commands:
             self.assertFalse(cmd.endswith("\r\n"))
             self.assertFalse(cmd.endswith("\n"))

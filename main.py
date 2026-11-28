@@ -4,6 +4,7 @@ import time
 import socket
 import threading
 import datetime
+import queue
 import sys
 import webbrowser
 import tkinter as tk
@@ -409,6 +410,8 @@ class OmegaBatchApp:
         self.active_table_filter = "SEMUA"
         self.raw_master_batch_data = [] 
         self._pending_gui_callbacks = [] 
+        self._gui_callback_queue = queue.Queue()
+        self._poll_gui_callback_queue() 
         
         # --- Hardware Connection Variables ---
         self.conn_mode = tk.StringVar(value="TCP")
@@ -1067,6 +1070,8 @@ class OmegaBatchApp:
                 self.lbl_system_status_pill.config(text=tr("status_paused"), fg="#fbbf24", bg="#78350f", highlightbackground="#d97706")
             elif s in ("STOPPED", "BERHENTI"):
                 self.lbl_system_status_pill.config(text=tr("status_stopped"), fg="#cbd5e1", bg="#334155", highlightbackground="#475569")
+            elif s in ("FINALIZING", "FINALISASI"):
+                self.lbl_system_status_pill.config(text=tr("status_finalizing"), fg="#93c5fd", bg="#1e3a8a", highlightbackground="#3b82f6")
             elif s in ("ALARM", "BAHAYA"):
                 self.lbl_system_status_pill.config(text=tr("status_alarm"), fg="#fca5a5", bg="#7f1d1d", highlightbackground="#dc2626")
             elif s.startswith("INITIALIZING") or s.startswith("MENYIAPKAN") or "WARMUP" in s:
@@ -1078,28 +1083,40 @@ class OmegaBatchApp:
         else:
             self.schedule_gui_callback(_apply)
 
+    def _poll_gui_callback_queue(self):
+        """Memproses callback GUI dari thread lain secara periodik di main thread."""
+        self.process_pending_gui_callbacks()
+        try:
+            self.root.after(30, self._poll_gui_callback_queue)
+        except Exception:
+            pass
+
     def schedule_gui_callback(self, callback):
-        """Menjadwalkan eksekusi fungsi GUI di main thread secara thread-safe."""
+        """Menjadwalkan eksekusi fungsi GUI di main thread secara thread-safe menggunakan queue."""
         if threading.current_thread() is threading.main_thread():
             callback()
         else:
-            try:
-                self.root.after(0, callback)
-            except Exception:
-                if not hasattr(self, '_pending_gui_callbacks'):
-                    self._pending_gui_callbacks = []
-                self._pending_gui_callbacks.append(callback)
+            if not hasattr(self, '_gui_callback_queue'):
+                self._gui_callback_queue = queue.Queue()
+            self._gui_callback_queue.put(callback)
 
     def process_pending_gui_callbacks(self):
-        """Mengeksekusi antrean callback GUI saat event loop Tkinter tidak aktif (misal di unit test)."""
+        """Mengeksekusi antrean callback GUI saat event loop Tkinter aktif atau dipanggil di unit test."""
+        if hasattr(self, '_gui_callback_queue') and self._gui_callback_queue:
+            while not self._gui_callback_queue.empty():
+                try:
+                    cb = self._gui_callback_queue.get_nowait()
+                    cb()
+                except Exception:
+                    pass
         if hasattr(self, '_pending_gui_callbacks') and self._pending_gui_callbacks:
             cbs = list(self._pending_gui_callbacks)
             self._pending_gui_callbacks.clear()
             for cb in cbs:
                 try:
                     cb()
-                except Exception as e:
-                    print(f"Error in pending gui callback: {e}")
+                except Exception:
+                    pass
 
     def update_hardware_indicators(self):
         """Update live status dot hardware & API di sidebar secara thread-safe"""
@@ -5746,16 +5763,115 @@ class OmegaBatchApp:
 
         self.root.after(100, _show_dialog)
 
+    def show_finalizing_modal_dialog(self):
+        """Menampilkan loading modal view 'FINALISASI BATCH' untuk mengunci interaksi operator saat printer sedang dihentikan & dibersihkan."""
+        if hasattr(self, '_dlg_finalizing') and self._dlg_finalizing and self._dlg_finalizing.winfo_exists():
+            return
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Finalisasi Batch")
+        dlg.geometry("460x190")
+        dlg.resizable(False, False)
+        dlg.configure(bg="#ffffff")
+        dlg.transient(self.root)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+        dlg.protocol("WM_DELETE_WINDOW", lambda: None)  # Kunci tombol close paksa X
+
+        try:
+            dlg.update_idletasks()
+            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 230
+            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 95
+            dlg.geometry(f"+{x}+{y}")
+        except Exception:
+            pass
+
+        # 1. Header Banner (Dark Industrial)
+        f_hdr = tk.Frame(dlg, bg="#1e293b", padx=16, pady=10)
+        f_hdr.pack(fill=tk.X)
+        lbl_hdr = tk.Label(
+            f_hdr, text="FINALISASI BATCH PRODUKSI",
+            font=("Segoe UI", 11, "bold"), fg="#ffffff", bg="#1e293b"
+        )
+        lbl_hdr.pack(anchor="w")
+
+        # 2. Body Area
+        f_body = tk.Frame(dlg, bg="#ffffff", padx=20, pady=14)
+        f_body.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(
+            f_body, text="Sedang merapikan printer & menyusun ringkasan produksi...",
+            font=("Segoe UI", 9), fg="#475569", bg="#ffffff"
+        ).pack(anchor="w", pady=(0, 8))
+
+        # Card status tahapan real-time
+        c_status = tk.Frame(f_body, bg="#f8fafc", relief="flat", highlightthickness=1, highlightbackground="#cbd5e1", padx=12, pady=8)
+        c_status.pack(fill=tk.X, pady=(0, 8))
+
+        self.lbl_finalizing_step = tk.Label(
+            c_status, text="Menyiapkan finalisasi printer...",
+            font=("Segoe UI", 9, "bold"), fg="#1e3a8a", bg="#f8fafc"
+        )
+        self.lbl_finalizing_step.pack(anchor="w")
+
+        tk.Label(
+            f_body, text="Harap tunggu, seluruh kontrol dikunci sementara hingga dialog hasil muncul.",
+            font=("Segoe UI", 8, "italic"), fg="#94a3b8", bg="#ffffff"
+        ).pack(anchor="w")
+
+        self._dlg_finalizing = dlg
+
+    def update_finalizing_modal_status(self, step_text):
+        """Memperbarui teks tahapan pada modal finalisasi secara thread-safe."""
+        def _upd():
+            if hasattr(self, 'lbl_finalizing_step') and self.lbl_finalizing_step and self.lbl_finalizing_step.winfo_exists():
+                self.lbl_finalizing_step.config(text=step_text)
+        self.schedule_gui_callback(_upd)
+
+    def close_finalizing_modal_dialog(self):
+        """Menutup modal finalisasi secara thread-safe."""
+        def _close():
+            if hasattr(self, '_dlg_finalizing') and self._dlg_finalizing:
+                try:
+                    self._dlg_finalizing.grab_release()
+                except Exception:
+                    pass
+                try:
+                    self._dlg_finalizing.destroy()
+                except Exception:
+                    pass
+                self._dlg_finalizing = None
+        self.schedule_gui_callback(_close)
+
     def finalize_batch(self):
         """Verifikasi akhir setelah semua ter-scan (dijalankan di background thread secara sekuensial - Kondisi B)"""
         self.log_msg("-> Seluruh data telah di-Scan! Memulai finalisasi printer di background...")
+        self.set_system_status("FINALISASI")
+
+        # Kunci tombol kontrol utama selama proses finalisasi
+        def _lock_controls():
+            if hasattr(self, 'btn_start_print'):
+                self.btn_start_print.config(state="disabled")
+            if hasattr(self, 'btn_stop_print'):
+                self.btn_stop_print.config(state="disabled")
+            if hasattr(self, 'btn_pause_print'):
+                self.btn_pause_print.config(state="disabled")
+        self.schedule_gui_callback(_lock_controls)
+
+        # Buka modal dialog loading finalisasi di GUI
+        self.schedule_gui_callback(self.show_finalizing_modal_dialog)
+
         def _worker_finalize():
             try:
                 # 4.a Jeda 1.0 detik agar print fisik kardus terakhir selesai
+                self.update_finalizing_modal_status("1/4. Menunggu print fisik kardus terakhir (1 detik)...")
                 time.sleep(1.0)
 
                 # 4.b Kirim CSTATUS untuk validasi counter printout fisik
                 self.log_msg("-> [FINALISASI] 1. Memeriksa counter cetak fisik printer (CSTATUS)...")
+                self.update_finalizing_modal_status("1/4. Memeriksa counter cetak fisik printer (CSTATUS)...")
                 current_count = self.get_current_print_count()
                 if current_count >= self.expected_total_judgments:
                     self.log_msg(f"   [V] PRINTER MATCH! (CSTATUS: {current_count} == Load: {self.expected_total_judgments})")
@@ -5763,31 +5879,38 @@ class OmegaBatchApp:
                     self.log_msg(f"   [!] WARNING: CSTATUS Mesin ({current_count}) lebih kecil dari target ({self.expected_total_judgments}).")
 
                 # 4.c Jeda 2.0 detik dari CSTATUS ke STOP
+                self.update_finalizing_modal_status("2/4. Menyiapkan perintah STOP...")
                 time.sleep(2.0)
 
                 # 4.d Kirim STOP ke printer
                 self.log_msg("-> [FINALISASI] 2. Menghentikan printer (STOP)...")
+                self.update_finalizing_modal_status("2/4. Menghentikan printer (STOP)...")
                 self.send_and_read("STOP")
 
                 # 4.e Jeda 5.0 detik agar printer menyelesaikan transisi ke mode STOP
+                self.update_finalizing_modal_status("3/4. Menunggu transisi mode STOP printer (5 detik)...")
                 time.sleep(5.0)
 
                 # 4.f Kirim RESET|2 ke printer (berhasil karena printer sudah STOP)
                 self.log_msg("-> [FINALISASI] 3. Mereset counter print (RESET|2)...")
+                self.update_finalizing_modal_status("3/4. Mereset counter printer (RESET|2)...")
                 self.send_and_read("RESET|2")
 
                 # 4.g Jeda 1.0 detik
+                self.update_finalizing_modal_status("4/4. Menyiapkan pembersihan buffer...")
                 time.sleep(1.0)
 
                 # 4.h Kirim CLR ke printer (membersihkan buffer total saat posisi STOP)
                 self.log_msg("-> [FINALISASI] 4. Membersihkan buffer printer (CLR)...")
+                self.update_finalizing_modal_status("4/4. Membersihkan buffer memori printer (CLR)...")
                 self.send_and_read("CLR")
                 self.log_msg("-> [FINALISASI] Seluruh tahapan pembersihan printer berhasil.")
 
             except Exception as e_fin:
                 self.log_msg(f"   [!] Error saat finalisasi printer: {e_fin}")
             finally:
-                # 5. HANYA SETELAH langkah 4 selesai sempurna: Panggil check_completion()
+                # 5. HANYA SETELAH langkah 4 selesai sempurna: Tutup modal loading & panggil check_completion()
+                self.close_finalizing_modal_dialog()
                 self.batch_completed = True
                 self.schedule_gui_callback(self.check_completion)
 
