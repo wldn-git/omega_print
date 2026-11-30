@@ -369,6 +369,14 @@ TRANSLATIONS = {
         "btn_export_master_coupons": "Ekspor Master Kupon (.csv)",
 
         # --- Login Dialog & Change Password ---
+        "dlg_auth_admin_title": "OTORISASI SUPERVISOR / ADMIN",
+        "lbl_auth_admin_prompt": "Tindakan ini memerlukan persetujuan Supervisor atau Administrator. Masukkan kredensial akun Admin / Developer:",
+        "lbl_auth_username": "Username Admin:",
+        "lbl_auth_password": "Password Admin:",
+        "btn_authorize": "Otorisasi",
+        "btn_cancel_auth": "Batal",
+        "msg_auth_failed": "Kredensial tidak valid atau akun bukan tipe Administrator / Developer.",
+        "msg_auth_denied_title": "Otorisasi Ditolak",
         "login_win_title": "Omega MX - Login Akses Pengguna",
         "login_hdr_switch": "Ganti Akun Pengguna",
         "login_hdr_initial": "Silakan Masuk ke Sistem",
@@ -817,6 +825,14 @@ TRANSLATIONS = {
         "btn_export_master_coupons": "Export Master Coupons (.csv)",
 
         # --- Login Dialog & Change Password ---
+        "dlg_auth_admin_title": "SUPERVISOR / ADMIN AUTHORIZATION",
+        "lbl_auth_admin_prompt": "This action requires approval from a Supervisor or Administrator. Enter Admin / Developer credentials:",
+        "lbl_auth_username": "Admin Username:",
+        "lbl_auth_password": "Admin Password:",
+        "btn_authorize": "Authorize",
+        "btn_cancel_auth": "Cancel",
+        "msg_auth_failed": "Invalid credentials or user is not an Administrator / Developer.",
+        "msg_auth_denied_title": "Authorization Denied",
         "login_win_title": "Omega MX - User Access Login",
         "login_hdr_switch": "Switch User Account",
         "login_hdr_initial": "Sign In to System",
@@ -1009,4 +1025,7 @@ i18n = I18nManager()
 
 def tr(key: str, **kwargs) -> str:
     return i18n.t(key, **kwargs)
+
+def get_lang() -> str:
+    return i18n.get_lang()
 

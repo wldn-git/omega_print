@@ -27,6 +27,7 @@ from login_dialog import LoginDialog, ChangePasswordDialog
 from user_management_dialog import UserManagementDialog
 from api_manager import APIManager
 from ng_image_manager import NGImageManager
+from admin_auth_dialog import prompt_admin_authorization, AdminAuthDialog
 from i18n import i18n, tr
 # --------------------------------
 
@@ -48,9 +49,9 @@ def resource_path(relative_path):
 # ==============================================================================
 # SISTEM NOTIFIKASI MODAL TERPADU & MINIMALIS (ver5.0)
 # ==============================================================================
-def show_minimal_modal_dialog(title, message, dialog_type="info", parent=None):
+def show_minimal_modal_dialog(title, message, dialog_type="info", parent=None, require_admin=False):
     """
-    Menampilkan dialog notifikasi modal yang seragam, flat industrial, dan minimalis (ver5.0).
+    Menampilkan dialog notifikasi modal yang seragam, flat industrial, dan minimalis (ver5.0/ver6.6).
     Mendukung info, warning, error, askyesno, askokcancel, askquestion.
     Tanpa icon teks / emoji (zero text-based icons).
     """
@@ -131,6 +132,12 @@ def show_minimal_modal_dialog(title, message, dialog_type="info", parent=None):
     is_en = (i18n.get_lang() == "en")
 
     def _close(val):
+        if dialog_type == "error" or require_admin:
+            app = getattr(target_parent, '_omega_app', getattr(getattr(tk, '_default_root', None), '_omega_app', None))
+            if app and hasattr(app, 'require_admin_authorization'):
+                act_name = f"Tutup Pesan Kesalahan: {title}" if dialog_type == "error" else f"Konfirmasi Dialog: {title}"
+                if not app.require_admin_authorization(act_name, parent=dlg):
+                    return
         res[0] = val
         try:
             dlg.destroy()
@@ -207,6 +214,9 @@ def show_minimal_modal_dialog(title, message, dialog_type="info", parent=None):
         btn_ok.focus_set()
         dlg.bind("<Return>", lambda e: _close("ok"))
         dlg.bind("<Escape>", lambda e: _close("ok"))
+
+    val_close = val_no if dialog_type in ("askyesno", "askquestion") else (False if dialog_type == "askokcancel" else "ok")
+    dlg.protocol("WM_DELETE_WINDOW", lambda: _close(val_close))
 
     try:
         dlg.update_idletasks()
@@ -319,6 +329,10 @@ class OmegaBatchApp:
             print(f"Gagal mengatur AppUserModelID: {e}")
             
         self.root = root
+        try:
+            self.root._omega_app = self
+        except Exception:
+            pass
         # Sembunyikan window utama sejak milidetik pertama agar tidak berkedip saat inisialisasi widget (mis. DateEntry)
         self.root.withdraw()
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
@@ -1274,6 +1288,8 @@ class OmegaBatchApp:
             pass
 
         def _on_close():
+            if not self.require_admin_authorization("Tutup / Abaikan Alarm Hardware", parent=win):
+                return
             self._active_alarm_dialogs.pop(device_type, None)
             try:
                 win.grab_release()
@@ -1355,7 +1371,17 @@ class OmegaBatchApp:
         btn_f.pack(fill=tk.X, side=tk.BOTTOM)
 
         def _on_retry():
-            _on_close()
+            if not self.require_admin_authorization("Coba Hubungkan Ulang Perangkat Terputus", parent=win):
+                return
+            self._active_alarm_dialogs.pop(device_type, None)
+            try:
+                win.grab_release()
+            except Exception:
+                pass
+            try:
+                win.destroy()
+            except Exception:
+                pass
             if device_type == "printer":
                 self.test_tcp()
             elif device_type == "scanner1":
@@ -1380,6 +1406,9 @@ class OmegaBatchApp:
             command=_on_close
         )
         btn_close.pack(side=tk.LEFT)
+
+        win.btn_retry = btn_retry
+        win.btn_close = btn_close
 
     def _dismiss_alarm_popup(self, device_type):
         """Menutup popup alarm hardware tertentu secara otomatis saat terhubung kembali (v3.0)"""
@@ -1562,6 +1591,32 @@ class OmegaBatchApp:
         if not self.current_user:
             return
         ChangePasswordDialog(self.root, self.auth_manager, self.current_user)
+
+    def require_admin_authorization(self, action_name="Tindakan Sistem", parent=None) -> bool:
+        """
+        Memeriksa apakah tindakan memerlukan otorisasi Supervisor / Administrator (ver6.6).
+        Jika pengguna saat ini adalah Admin atau Developer, tindakan langsung diizinkan (True).
+        Jika pengguna saat ini adalah Operator, menampilkan popup otorisasi admin (Four-Eyes Principle).
+        """
+        if not self.current_user:
+            return True
+        current_role = str(self.current_user.get("role", "operator")).lower()
+        if current_role in ("admin", "developer"):
+            return True
+
+        target_parent = parent or self.root
+        auth_ok, admin_user = prompt_admin_authorization(
+            parent=target_parent,
+            auth_manager=self.auth_manager,
+            action_name=action_name
+        )
+        if auth_ok:
+            op_name = self.current_user.get("username", "operator") if self.current_user else "operator"
+            self.log_msg(f"[AUDIT] Tindakan '{action_name}' oleh Operator '{op_name}' disetujui & diotorisasi oleh: '{admin_user}'.")
+            return True
+        else:
+            self.log_msg(f"[AUDIT] Tindakan '{action_name}' dibatalkan / gagal otorisasi Admin.")
+            return False
 
     def _format_chip_text(self, text, max_len=24):
         """Memotong teks nama file/WO yang terlalu panjang agar tidak mendesak kontrol lain di baris Data Source"""
@@ -2047,8 +2102,20 @@ class OmegaBatchApp:
             btn_dl_rej = ttk.Button(f_bot, text=tr("btn_export_rejected_csv"), style="Toolbar.TButton", command=_export_csv)
             btn_dl_rej.pack(side=tk.LEFT)
 
-        btn_ok = ttk.Button(f_bot, text="OK", style="Primary.TButton", width=12, command=dlg.destroy)
+        def _on_dlg_close():
+            if rejected_rows:
+                if not self.require_admin_authorization("Tutup Ringkasan Penolakan Data Master", parent=dlg):
+                    return
+            try:
+                dlg.grab_release()
+            except Exception:
+                pass
+            dlg.destroy()
+
+        dlg.protocol("WM_DELETE_WINDOW", _on_dlg_close)
+        btn_ok = ttk.Button(f_bot, text="OK", style="Primary.TButton", width=12, command=_on_dlg_close)
         btn_ok.pack(side=tk.RIGHT)
+        dlg.btn_ok = btn_ok
 
     # ==============================================================
     # HELPER METODE SELEKSI PO & BATCH UNTUK TAB PRINT QR (ver5.0)
@@ -4473,7 +4540,10 @@ class OmegaBatchApp:
                 # Koneksi berjalan di background; batch dilanjutkan otomatis bila kedua scanner berhasil terhubung
                 self.connect_all_scanners(on_finished=lambda ok: self.run_batch_print() if ok else None)
                 return
-            elif not messagebox.askyesno("Peringatan", "Mencetak TANPA Scanner (Mode Manual). Lanjutkan?"): return
+            else:
+                if not self.require_admin_authorization("Mencetak TANPA Scanner (Mode Manual)", parent=self.root):
+                    return
+                if not messagebox.askyesno("Peringatan", "Mencetak TANPA Scanner (Mode Manual). Lanjutkan?"): return
         
         if not messagebox.askyesno("Batch", confirm_msg) : return
 
@@ -4544,6 +4614,8 @@ class OmegaBatchApp:
         else:
             if getattr(self, 'interlock_alarm_active', False) and not getattr(self, 'panel_bypass_mode', False):
                 self.log_msg("[PERINGATAN] Sinyal Emergency Stop (DI 3) masih aktif di PLC. Lepaskan E-Stop terlebih dahulu sebelum melanjutkan.")
+                if not self.require_admin_authorization("Peringatan Emergency Stop Aktif (DI 3)", parent=self.root):
+                    return
                 messagebox.showwarning(
                     "Emergency Stop Aktif",
                     "Tidak dapat melanjutkan batch!\n\n"
@@ -4554,6 +4626,8 @@ class OmegaBatchApp:
                 return
             if getattr(self, 'last_stop_btn_state', False) and not self.check_is_simulation():
                 self.log_msg("[PERINGATAN] Tombol Stop fisik di panel PLC masih aktif (DI 4 ON). Lepaskan tombol sebelum melanjutkan.")
+                if not self.require_admin_authorization("Peringatan Tombol Stop Fisik Aktif (DI 4)", parent=self.root):
+                    return
                 messagebox.showwarning("Tombol Stop Aktif", "Tombol Stop pada panel PLC masih dalam posisi tertekan!\nLepaskan tombol terlebih dahulu untuk melanjutkan.", parent=self.root)
                 return
 
@@ -4589,6 +4663,8 @@ class OmegaBatchApp:
                 # 1. Cek Scanner Keyence
                 if not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
                     self.log_msg("[PERINGATAN] Scanner Keyence belum terhubung. Hubungkan scanner terlebih dahulu sebelum melanjutkan batch.")
+                    if not self.require_admin_authorization("Peringatan Scanner Keyence Terputus", parent=self.root):
+                        return
                     self._sync_conveyor_permissive()
                     messagebox.showwarning("Scanner Terputus", "Scanner Keyence belum terhubung!\nHubungkan scanner terlebih dahulu untuk melanjutkan batch.", parent=self.root)
                     return
@@ -4596,6 +4672,8 @@ class OmegaBatchApp:
                 # 2. Cek Printer Omega MX
                 if not getattr(self, 'printer_connected', False):
                     self.log_msg("[PERINGATAN] Printer Omega MX belum terhubung. Hubungkan printer terlebih dahulu sebelum melanjutkan batch.")
+                    if not self.require_admin_authorization("Peringatan Printer Omega Terputus", parent=self.root):
+                        return
                     self._sync_conveyor_permissive()
                     messagebox.showwarning("Printer Terputus", "Printer Omega MX belum terhubung!\nHubungkan printer terlebih dahulu untuk melanjutkan batch.", parent=self.root)
                     return
@@ -5771,6 +5849,17 @@ class OmegaBatchApp:
                     "(Pilih 'No' jika Anda ingin memeriksa barcode fisik terlebih dahulu)",
                     parent=self.root
                 )
+                action_name = "Koreksi Antrean (-1) 3x NG" if ans else "Abaikan Alarm 3x NG"
+                while not self.require_admin_authorization(action_name, parent=self.root):
+                    ans = messagebox.askyesno(
+                        "Peringatan: Potensi Desinkronisasi Antrean",
+                        f"Otorisasi Supervisor/Admin diperlukan untuk menyelesaikan alarm 3x NG!\n\n"
+                        f"Terdeteksi {self.consecutive_ng_count}x status NG berturut-turut pada scanner.\n\n"
+                        "Apakah Anda ingin mengeluarkan 1 data terdepan (Koreksi Antrean -1)?",
+                        parent=self.root
+                    )
+                    action_name = "Koreksi Antrean (-1) 3x NG" if ans else "Abaikan Alarm 3x NG"
+
                 if ans:
                     self.manual_resync_queue(skip_confirm=True)
             finally:
@@ -6362,6 +6451,20 @@ class OmegaBatchApp:
             else:
                 messagebox.showinfo("Laporan", f"Path laporan:\n{report_path}", parent=dlg)
 
+        def _do_close():
+            if not self.require_admin_authorization("Konfirmasi Pemulihan Sesi Terhenti (Auto-Stop)", parent=dlg):
+                return
+            try:
+                dlg.grab_release()
+            except Exception:
+                pass
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
+
+        dlg.protocol("WM_DELETE_WINDOW", _do_close)
+
         btn_open = tk.Button(
             f_btns, text="Buka Laporan Excel",
             font=("Segoe UI", 9, "bold"), fg="#ffffff", bg="#0284c7", activebackground="#0369a1", activeforeground="#ffffff",
@@ -6372,10 +6475,12 @@ class OmegaBatchApp:
         btn_close = tk.Button(
             f_btns, text="Mengerti / Tutup",
             font=("Segoe UI", 9, "bold"), fg="#ffffff", bg="#334155", activebackground="#1e293b", activeforeground="#ffffff",
-            relief="flat", padx=16, pady=5, cursor="hand2", command=dlg.destroy
+            relief="flat", padx=16, pady=5, cursor="hand2", command=_do_close
         )
         btn_close.pack(side=tk.RIGHT)
 
+        dlg.btn_close = btn_close
+        dlg.btn_open = btn_open
         self._last_recovery_dlg = dlg
 
     def reset_print_screen(self):
