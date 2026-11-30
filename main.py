@@ -1860,8 +1860,8 @@ class OmegaBatchApp:
         """Menampilkan dialog ringkasan hasil validasi & cleaning berkas yang fleksibel & informatif (UX Bab 3.4 & 3.5)"""
         dlg = tk.Toplevel(self.root)
         dlg.title(tr("dlg_upload_summary_title"))
-        dlg.geometry("880x600")
-        dlg.minsize(740, 480)
+        dlg.geometry("920x600")
+        dlg.minsize(760, 480)
         dlg.resizable(True, True)
         dlg.transient(self.root)
         dlg.grab_set()
@@ -1912,17 +1912,23 @@ class OmegaBatchApp:
             f_rej_tree = tk.Frame(container, bg="#ffffff", highlightthickness=1, highlightbackground="#fca5a5")
             f_rej_tree.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
 
-            rej_cols = ("row", "file", "coupon", "reason")
+            rej_cols = ("row", "file", "coupon", "hist_status", "reason")
             tree_rej = ttk.Treeview(f_rej_tree, columns=rej_cols, show='headings', height=6)
             tree_rej.heading("row", text=tr("col_rejected_row"))
             tree_rej.heading("file", text=tr("col_rejected_file"))
             tree_rej.heading("coupon", text=tr("col_upload_coupon"))
+            tree_rej.heading("hist_status", text=tr("col_rejected_hist_status"))
             tree_rej.heading("reason", text=tr("col_rejected_reason"))
 
             tree_rej.column("row", width=60, minwidth=50, stretch=False, anchor=tk.CENTER)
-            tree_rej.column("file", width=220, minwidth=150, stretch=False)
-            tree_rej.column("coupon", width=140, minwidth=110, stretch=False, anchor=tk.CENTER)
-            tree_rej.column("reason", width=420, minwidth=260, stretch=True)
+            tree_rej.column("file", width=200, minwidth=140, stretch=False)
+            tree_rej.column("coupon", width=130, minwidth=100, stretch=False, anchor=tk.CENTER)
+            tree_rej.column("hist_status", width=110, minwidth=90, stretch=False, anchor=tk.CENTER)
+            tree_rej.column("reason", width=400, minwidth=260, stretch=True)
+
+            tree_rej.tag_configure("hist_ok", foreground="#15803d")
+            tree_rej.tag_configure("hist_ng", foreground="#dc2626")
+            tree_rej.tag_configure("hist_unused", foreground="#b45309")
 
             sb_rej_y = ttk.Scrollbar(f_rej_tree, orient="vertical", command=tree_rej.yview)
             sb_rej_x = ttk.Scrollbar(f_rej_tree, orient="horizontal", command=tree_rej.xview)
@@ -1962,24 +1968,43 @@ class OmegaBatchApp:
                 if not sel:
                     return
                 vals = tree_rej.item(sel[0]).get("values", [])
-                if len(vals) >= 4:
+                if len(vals) >= 5:
+                    row_num, file_name, coupon_code, hist_status, reason_txt = vals[0], vals[1], vals[2], vals[3], vals[4]
+                elif len(vals) == 4:
                     row_num, file_name, coupon_code, reason_txt = vals[0], vals[1], vals[2], vals[3]
-                    if i18n.get_lang() == "en":
-                        meta_txt = f"Row #{row_num}  |  File: {file_name}  |  Coupon: {coupon_code}"
-                    else:
-                        meta_txt = f"Baris #{row_num}  |  Berkas: {file_name}  |  Kupon: {coupon_code}"
-                    lbl_detail_meta.config(text=meta_txt)
-                    lbl_detail_val.config(text=str(reason_txt), fg="#b91c1c", font=("Segoe UI", 9, "bold"))
+                    hist_status = "-"
+                else:
+                    return
+
+                if i18n.get_lang() == "en":
+                    meta_txt = f"Row #{row_num}  |  File: {file_name}  |  Coupon: {coupon_code}  |  History: {hist_status}"
+                else:
+                    meta_txt = f"Baris #{row_num}  |  Berkas: {file_name}  |  Kupon: {coupon_code}  |  Riwayat: {hist_status}"
+                lbl_detail_meta.config(text=meta_txt)
+                lbl_detail_val.config(text=str(reason_txt), fg="#b91c1c", font=("Segoe UI", 9, "bold"))
 
             tree_rej.bind("<<TreeviewSelect>>", _on_row_select)
 
             for r in rejected_rows:
+                h_st = str(r.get("History_Status", r.get("Status", "-"))).strip().upper()
+                if not h_st or h_st == "NAN":
+                    h_st = "-"
+
+                tag = ""
+                if h_st == "OK":
+                    tag = "hist_ok"
+                elif h_st == "NG":
+                    tag = "hist_ng"
+                elif h_st == "UNUSED":
+                    tag = "hist_unused"
+
                 tree_rej.insert("", "end", values=(
                     r.get("Row", "-"),
                     r.get("File", "-"),
                     r.get("Coupon", "-"),
+                    h_st,
                     r.get("Reason", "-")
-                ))
+                ), tags=(tag,) if tag else ())
 
             # Pilih baris pertama secara default agar rincian langsung terlihat
             children = tree_rej.get_children()

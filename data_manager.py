@@ -310,6 +310,7 @@ class DataManager:
             except Exception as e:
                 rejected_records.append({
                     "Row": "-", "File": fname, "SKU": "-", "Coupon": "-", "Material": "-", "PO": "-", "Batch": "-",
+                    "History_Status": "-",
                     "Reason": f"Gagal membaca file: {e}"
                 })
                 continue
@@ -343,6 +344,7 @@ class DataManager:
                         "Material": "-",
                         "PO": "-",
                         "Batch": "-",
+                        "History_Status": "-",
                         "Reason": "Kolom kupon (CouponCode) tidak ditemukan dalam berkas"
                     })
                 continue
@@ -362,6 +364,7 @@ class DataManager:
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
                         "Material": mat_val, "PO": po_val, "Batch": batch_val,
+                        "History_Status": "-",
                         "Reason": "Kolom kupon kosong"
                     })
                     continue
@@ -370,6 +373,7 @@ class DataManager:
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
                         "Material": mat_val, "PO": po_val, "Batch": batch_val,
+                        "History_Status": "-",
                         "Reason": "Kolom PO kosong"
                     })
                     continue
@@ -378,6 +382,7 @@ class DataManager:
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
                         "Material": mat_val, "PO": po_val, "Batch": batch_val,
+                        "History_Status": "-",
                         "Reason": "Kolom Batch kosong"
                     })
                     continue
@@ -396,6 +401,7 @@ class DataManager:
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
                         "Material": mat_val, "PO": po_val, "Batch": batch_val,
+                        "History_Status": "-",
                         "Reason": reason_msg
                     })
                     continue
@@ -417,6 +423,7 @@ class DataManager:
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
                         "Material": mat_val, "PO": po_val, "Batch": batch_val,
+                        "History_Status": "-",
                         "Reason": reason_msg
                     })
                     continue
@@ -426,14 +433,20 @@ class DataManager:
                     past_info = printed_coupons_info.get(coupon_val, {})
                     ts_val = past_info.get('timestamp', '') if isinstance(past_info, dict) else ''
                     ts_date = str(ts_val).strip()[:10] if ts_val else ''
+                    past_status = str(past_info.get('status', '')).strip().upper() if isinstance(past_info, dict) else ''
+                    if not past_status or past_status == 'NAN':
+                        past_status = '-'
+
+                    status_str = f" [Status: {past_status}]" if past_status != '-' else ""
                     if ts_date:
-                        reason_msg = f"Kupon duplikat riwayat produksi (tgl {ts_date} - {retention_days} hari terakhir)"
+                        reason_msg = f"Kupon duplikat riwayat produksi{status_str} (tgl {ts_date} - {retention_days} hari terakhir)"
                     else:
-                        reason_msg = f"Kupon duplikat riwayat produksi ({retention_days} hari terakhir)"
+                        reason_msg = f"Kupon duplikat riwayat produksi{status_str} ({retention_days} hari terakhir)"
 
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
                         "Material": mat_val, "PO": po_val, "Batch": batch_val,
+                        "History_Status": past_status,
                         "Reason": reason_msg
                     })
                     continue

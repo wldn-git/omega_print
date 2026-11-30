@@ -817,6 +817,105 @@ class TestVer5UXRefinement(unittest.TestCase):
         self.assertEqual(str(self.app.btn_stop_print.cget("state")), "disabled", "Tombol STOP harus disabled setelah batch tuntas")
         self.assertEqual(str(self.app.btn_pause_print.cget("state")), "disabled", "Tombol PAUSE harus disabled setelah batch tuntas")
 
+    def test_rejection_history_status_ok_ng_unused(self):
+        """Verifikasi bahwa rincian penolakan data master mencantumkan status riwayat OK, NG, atau UNUSED secara akurat"""
+        import tempfile
+        import os
+        from data_manager import DataManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dm = DataManager(data_dir=tmpdir)
+
+            # 1. Daftarkan kupon masa lalu ke index dengan status OK, NG, dan UNUSED
+            past_records = [
+                {"Coupon": "CPN_HST_OK", "Status": "OK"},
+                {"Coupon": "CPN_HST_NG", "Status": "NG"},
+                {"Coupon": "CPN_HST_UN", "Status": "UNUSED"},
+            ]
+            dm.record_printed_coupons(past_records, "old_source.xlsx", "old_report.xlsx")
+
+            # 2. Buat file upload dengan kupon di atas + 1 kupon baru + 1 kupon duplikat berkas
+            test_df = pd.DataFrame([
+                {"SKU": "SKU1", "Coupon": "CPN_HST_OK", "Material": "MAT1", "PO": "PO-1", "Batch": "B-1"},
+                {"SKU": "SKU1", "Coupon": "CPN_HST_NG", "Material": "MAT1", "PO": "PO-1", "Batch": "B-1"},
+                {"SKU": "SKU1", "Coupon": "CPN_HST_UN", "Material": "MAT1", "PO": "PO-1", "Batch": "B-1"},
+                {"SKU": "SKU1", "Coupon": "CPN_FRESH_99", "Material": "MAT1", "PO": "PO-1", "Batch": "B-1"},
+                {"SKU": "SKU1", "Coupon": "CPN_FRESH_99", "Material": "MAT1", "PO": "PO-1", "Batch": "B-1"},
+            ])
+            upload_fp = os.path.join(tmpdir, "test_upload_status.xlsx")
+            test_df.to_excel(upload_fp, index=False)
+
+            summary = dm.upload_and_clean_files([upload_fp], retention_days=14)
+            self.assertEqual(summary["total_loaded"], 5)
+            self.assertEqual(summary["valid_count"], 1)
+            self.assertEqual(summary["invalid_count"], 4)
+
+            rej_rows = summary["rejected_rows"]
+            # Baris 2: CPN_HST_OK -> History_Status OK
+            self.assertEqual(rej_rows[0]["Coupon"], "CPN_HST_OK")
+            self.assertEqual(rej_rows[0]["History_Status"], "OK")
+            self.assertIn("Status: OK", rej_rows[0]["Reason"])
+
+            # Baris 3: CPN_HST_NG -> History_Status NG
+            self.assertEqual(rej_rows[1]["Coupon"], "CPN_HST_NG")
+            self.assertEqual(rej_rows[1]["History_Status"], "NG")
+            self.assertIn("Status: NG", rej_rows[1]["Reason"])
+
+            # Baris 4: CPN_HST_UN -> History_Status UNUSED
+            self.assertEqual(rej_rows[2]["Coupon"], "CPN_HST_UN")
+            self.assertEqual(rej_rows[2]["History_Status"], "UNUSED")
+            self.assertIn("Status: UNUSED", rej_rows[2]["Reason"])
+
+            # Baris 6: CPN_FRESH_99 (intra-file duplicate) -> History_Status -
+            self.assertEqual(rej_rows[3]["Coupon"], "CPN_FRESH_99")
+            self.assertEqual(rej_rows[3]["History_Status"], "-")
+
+            # 3. Verifikasi tampilan Treeview dan Panel Rincian di Dialog
+            self.app.show_upload_validation_dialog(summary)
+            dlg = getattr(self.app, "_last_validation_dlg", None)
+            self.assertIsNotNone(dlg)
+
+            try:
+                tree = getattr(dlg, "tree_rej", None)
+                self.assertIsNotNone(tree)
+                self.assertIn("hist_status", tree["columns"])
+
+                children = tree.get_children()
+                self.assertEqual(len(children), 4)
+
+                # Cek baris pertama (OK)
+                vals_0 = tree.item(children[0])["values"]
+                self.assertEqual(vals_0[2], "CPN_HST_OK")
+                self.assertEqual(vals_0[3], "OK")
+                self.assertIn("hist_ok", tree.item(children[0])["tags"])
+
+                # Cek baris kedua (NG)
+                vals_1 = tree.item(children[1])["values"]
+                self.assertEqual(vals_1[2], "CPN_HST_NG")
+                self.assertEqual(vals_1[3], "NG")
+                self.assertIn("hist_ng", tree.item(children[1])["tags"])
+
+                # Cek baris ketiga (UNUSED)
+                vals_2 = tree.item(children[2])["values"]
+                self.assertEqual(vals_2[2], "CPN_HST_UN")
+                self.assertEqual(vals_2[3], "UNUSED")
+                self.assertIn("hist_unused", tree.item(children[2])["tags"])
+
+                # Cek baris keempat (Intra-file duplicate -> '-')
+                vals_3 = tree.item(children[3])["values"]
+                self.assertEqual(vals_3[2], "CPN_FRESH_99")
+                self.assertEqual(vals_3[3], "-")
+
+                # Klik baris kedua (NG) -> periksa meta info di card detail
+                tree.selection_set(children[1])
+                tree.event_generate("<<TreeviewSelect>>")
+                dlg.update_idletasks()
+                self.assertIn("CPN_HST_NG", dlg.lbl_detail_meta.cget("text"))
+                self.assertIn("NG", dlg.lbl_detail_meta.cget("text"))
+
+            finally:
+                dlg.destroy()
+
 if __name__ == "__main__":
     suite = unittest.TestLoader().loadTestsFromTestCase(TestVer5UXRefinement)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
