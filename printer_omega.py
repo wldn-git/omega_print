@@ -1,7 +1,27 @@
 # printer_omega.py
 import socket
+import struct
 import threading
 import time
+
+def _close_socket_hard(sock):
+    """Menutup socket dengan mengirim paket TCP RST (Hard Reset) seketika via SO_LINGER=0"""
+    if sock is None:
+        return
+    try:
+        # SO_LINGER onoff=1, linger=0 -> mengirimkan RST seketika saat close(),
+        # membebaskan port di server printer tanpa menunggu timeout 2 jam!
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+    except Exception:
+        pass
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except Exception:
+        pass
+    try:
+        sock.close()
+    except Exception:
+        pass
 
 class OmegaPrinter:
     def __init__(self):
@@ -11,29 +31,21 @@ class OmegaPrinter:
         self.current_port = None
 
     def disconnect(self):
-        """Menutup koneksi socket aktif dengan aman"""
+        """Menutup koneksi socket aktif dengan aman dan membebaskan port printer seketika via RST"""
         with self._lock:
             if self.sock:
-                try:
-                    self.sock.shutdown(socket.SHUT_RDWR)
-                except Exception:
-                    pass
-                try:
-                    self.sock.close()
-                except Exception:
-                    pass
+                _close_socket_hard(self.sock)
                 self.sock = None
                 self.current_ip = None
                 self.current_port = None
 
     def _ensure_connected(self, ip, port):
-        """Memastikan socket terhubung ke printer (Persistent Connection)"""
+        """Memastikan socket terhubung ke printer (Persistent Connection) dengan opsi Hard Reset & Extended Timeout"""
         port = int(port)
         if self.sock and (self.current_ip != ip or self.current_port != port):
-            # Konfigurasi IP/Port berganti, reset socket lama
+            # Konfigurasi IP/Port berganti, reset socket lama dengan hard RST
             if self.sock:
-                try: self.sock.close()
-                except Exception: pass
+                _close_socket_hard(self.sock)
             self.sock = None
 
         if self.sock is None:
@@ -50,29 +62,33 @@ class OmegaPrinter:
                     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 except Exception:
                     pass
-                s.settimeout(2.5)
+                try:
+                    # SO_LINGER onoff=1, linger=0 -> transmisi TCP RST saat penutupan socket
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                except Exception:
+                    pass
+
+                # Timeout koneksi & komunikasi dinaikkan ke 4.0s agar toleran terhadap beban mikrokontroler printer
+                s.settimeout(4.0)
                 s.connect((ip, port))
 
-                # Bersihkan greeting awal dengan timeout singkat (0.3s) agar tidak blocking lama
-                s.settimeout(0.3)
+                # Bersihkan greeting awal ("SERVER CONNECTED") dengan timeout singkat (0.4s) agar buffer bersih
+                s.settimeout(0.4)
                 try:
                     s.recv(1024)
                 except Exception:
                     pass
-                s.settimeout(2.5)
+                s.settimeout(4.0)
 
                 self.sock = s
                 self.current_ip = ip
                 self.current_port = port
             except Exception:
-                try:
-                    s.close()
-                except Exception:
-                    pass
+                _close_socket_hard(s)
                 raise
 
     def test_connection(self, ip, port):
-        """Test koneksi aktual ke printer dan validasi respon STATUS (Pola ver3.0)"""
+        """Test koneksi aktual ke printer dan validasi respon STATUS (Pola ver6.7)"""
         try:
             reply = self.send_and_read(ip, port, "STATUS")
             if reply and not reply.startswith("ERROR_CONN:") and "EER" not in reply.upper():
@@ -108,7 +124,8 @@ class OmegaPrinter:
             return
         try:
             self.sock.setblocking(False)
-            while True:
+            # Batasi pembacaan maksimal 20 siklus untuk mencegah loop tak berhingga
+            for _ in range(20):
                 data = self.sock.recv(4096)
                 if not data:
                     break
@@ -117,10 +134,10 @@ class OmegaPrinter:
         finally:
             if self.sock:
                 self.sock.setblocking(True)
-                self.sock.settimeout(2.5)
+                self.sock.settimeout(4.0)
 
     def send_and_read(self, ip, port, message):
-        """Kirim perintah ke Omega menggunakan persistent socket dengan auto-recovery/reconnect (Pola ver3.0)"""
+        """Kirim perintah ke Omega menggunakan persistent socket dengan auto-recovery/reconnect & cooldown (ver6.7)"""
         with self._lock:
             # Upaya pertama menggunakan socket yang sudah ada
             try:
@@ -133,12 +150,15 @@ class OmegaPrinter:
                 # Jika recv kosong, socket telah ditutup oleh server
                 raise socket.error("Remote printer menutup koneksi (recv kosong).")
             except Exception:
-                # Upaya kedua: Reconnect otomatis (Auto-recovery)
+                # Upaya kedua: Reconnect otomatis dengan Hard RST & Cool-down period 1.0 detik
                 try:
                     if self.sock:
-                        try: self.sock.close()
-                        except Exception: pass
+                        _close_socket_hard(self.sock)
                     self.sock = None
+
+                    # Beri jeda napas 1.0 detik agar firmware printer selesai membebaskan socket lama
+                    time.sleep(1.0)
+
                     self._ensure_connected(ip, port)
                     self._flush_input()
                     self.sock.sendall(message.encode('utf-8'))
@@ -146,8 +166,7 @@ class OmegaPrinter:
                     return reply if reply else "SENT_NO_REPLY"
                 except Exception as e2:
                     if self.sock:
-                        try: self.sock.close()
-                        except Exception: pass
+                        _close_socket_hard(self.sock)
                     self.sock = None
                     return f"ERROR_CONN:{e2}"
 

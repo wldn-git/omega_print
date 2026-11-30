@@ -2931,36 +2931,41 @@ class OmegaBatchApp:
         def _watchdog_loop():
             time.sleep(2.0)
             printer_fail_count = 0
+            last_printer_check = 0.0
+            PRINTER_CHECK_INTERVAL = 9.0  # Polling santai setiap 9 detik saat standby (ver6.7)
             while True:
                 try:
-                    # 1. Pantau Printer Omega MX dengan Filter Debounce (2x kegagalan berturut-turut)
+                    now = time.time()
+                    # 1. Pantau Printer Omega MX secara santai (tiap 9s) dengan Filter Debounce (2x kegagalan berturut-turut)
                     if not getattr(self, 'is_printing', False) and not self.check_is_simulation():
-                        try:
-                            ip = self.ip_addr.get().strip()
-                            port = int(self.ip_port.get().strip())
-                        except Exception:
-                            ip = "192.168.100.10"
-                            port = 6008
+                        if now - last_printer_check >= PRINTER_CHECK_INTERVAL:
+                            last_printer_check = now
+                            try:
+                                ip = self.ip_addr.get().strip()
+                                port = int(self.ip_port.get().strip())
+                            except Exception:
+                                ip = "192.168.100.10"
+                                port = 6008
 
-                        is_online, rep = self.printer.check_status(ip, port)
-                        if is_online:
-                            printer_fail_count = 0
-                            if not getattr(self, 'printer_connected', False):
-                                self.printer_connected = True
-                                self.log_msg(f"[PRINTER] Printer Omega MX ({ip}:{port}) Terhubung (Aktif).")
-                                self._dismiss_alarm_popup("printer")
-                        else:
-                            printer_fail_count += 1
-                            if printer_fail_count >= 2 and getattr(self, 'printer_connected', False):
-                                self.printer_connected = False
-                                self.log_msg(f"[ALARM PRINTER] Koneksi ke Printer Omega MX ({ip}:{port}) Terputus! ({rep})")
-                                if not getattr(self, '_manual_disconnect_printer', False):
-                                    if getattr(self, 'is_printing', False) and not self.is_simulation.get():
-                                        self.pause_requested = True
-                                        self.log_msg(f"[ALARM PRINTER] Printer terputus saat cetak! Batch otomatis di-PAUSE & Konveyor STOP.")
-                                        self._sync_pause_button_ui()
-                                        self._sync_conveyor_permissive()
-                                    self.root.after(0, lambda: self.show_hardware_alarm_popup("printer"))
+                            is_online, rep = self.printer.check_status(ip, port)
+                            if is_online:
+                                printer_fail_count = 0
+                                if not getattr(self, 'printer_connected', False):
+                                    self.printer_connected = True
+                                    self.log_msg(f"[PRINTER] Printer Omega MX ({ip}:{port}) Terhubung (Aktif).")
+                                    self._dismiss_alarm_popup("printer")
+                            else:
+                                printer_fail_count += 1
+                                if printer_fail_count >= 2 and getattr(self, 'printer_connected', False):
+                                    self.printer_connected = False
+                                    self.log_msg(f"[ALARM PRINTER] Koneksi ke Printer Omega MX ({ip}:{port}) Terputus! ({rep})")
+                                    if not getattr(self, '_manual_disconnect_printer', False):
+                                        if getattr(self, 'is_printing', False) and not self.is_simulation.get():
+                                            self.pause_requested = True
+                                            self.log_msg(f"[ALARM PRINTER] Printer terputus saat cetak! Batch otomatis di-PAUSE & Konveyor STOP.")
+                                            self._sync_pause_button_ui()
+                                            self._sync_conveyor_permissive()
+                                        self.root.after(0, lambda: self.show_hardware_alarm_popup("printer"))
                     elif self.check_is_simulation():
                         self.printer_connected = True
 
