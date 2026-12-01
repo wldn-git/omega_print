@@ -296,7 +296,8 @@ class NotebookCompat:
 class OmegaBatchApp:
     def __init__(self, root):
         self.renderer = LabelRenderer() # <--- TAMBAHAN BARU (Inisiasi Sang Seniman)
-        self.printer = OmegaPrinter()# <--- TAMBAHAN BARU (Inisiasi Sang Eksekutor)
+        self._last_polling_err_logged = {}
+        self.printer = OmegaPrinter(on_comm_event=self._on_printer_comm_event) # <--- TAMBAHAN BARU (Inisiasi Sang Eksekutor)
         self.modbus = ModbusController()
         self.data_manager = DataManager()
         self.auth_manager = AuthManager()
@@ -4397,7 +4398,7 @@ class OmegaBatchApp:
                     self.update_hardware_indicators()
                     self._sync_conveyor_permissive()
                     if success:
-                        self.log_msg("Test Koneksi Omega MX (Aktual) - Berhasil")
+                        self.log_msg(f"Test Koneksi Omega MX (Aktual) - Berhasil ({msg})")
                         threading.Thread(target=self.query_ink_levels, daemon=True).start()
                         if not silent:
                             messagebox.showinfo("OK", f"Printer Online!\n{msg}", parent=self.root)
@@ -4427,6 +4428,37 @@ class OmegaBatchApp:
         except Exception:
             return False
 
+    def _on_printer_comm_event(self, event):
+        """Mencatat log komunikasi TX/RX printer ke Activity Logs (Opsi B: non-polling selalu dicatat, polling hanya saat anomali/retry)"""
+        if not isinstance(event, dict):
+            return
+        cmd_clean = str(event.get("cmd", "")).strip()
+        reply_clean = str(event.get("reply", "")).strip()
+        status = str(event.get("status", "OK")).upper()
+        elapsed_ms = event.get("elapsed_ms", 0)
+        note = event.get("note")
+
+        cmd_upper = cmd_clean.upper()
+        is_polling = cmd_upper in ("STATUS", "INKV")
+
+        if not hasattr(self, '_last_polling_err_logged') or self._last_polling_err_logged is None:
+            self._last_polling_err_logged = {}
+
+        if is_polling:
+            if status == "OK":
+                self._last_polling_err_logged.pop(cmd_upper, None)
+                return
+            elif status == "RETRY_OK":
+                self._last_polling_err_logged.pop(cmd_upper, None)
+            elif status == "ERR_CONN":
+                prev_err = self._last_polling_err_logged.get(cmd_upper)
+                if prev_err == reply_clean:
+                    return
+                self._last_polling_err_logged[cmd_upper] = reply_clean
+
+        note_suffix = f" | {note}" if note else ""
+        self.log_msg(f'[PRINTER COMM] [{status}] ({elapsed_ms}ms) TX="{cmd_clean}" -> RX="{reply_clean}"{note_suffix}')
+
     def send_and_read(self, message):
         """Meneruskan pesan ke modul printer_omega.py dengan penanganan mode simulasi"""
         is_sim = self.check_is_simulation()
@@ -4434,12 +4466,16 @@ class OmegaBatchApp:
         if is_sim:
             cmd = message.strip()
             if cmd == "STATUS":
-                return "STATUS|1,PLAY"
+                sim_reply = "STATUS|1,PLAY"
             elif cmd == "CSTATUS":
-                return f"CSTATUS|{getattr(self, 'current_judgments', 0)},0"
+                sim_reply = f"CSTATUS|{getattr(self, 'current_judgments', 0)},0"
             elif cmd == "INKV":
-                return "INKV|99.72,100.0"
-            return "OK"
+                sim_reply = "INKV|99.72,100.0"
+            else:
+                sim_reply = "OK"
+            if cmd.upper() not in ("STATUS", "INKV"):
+                self.log_msg(f'[PRINTER COMM] [SIM] (0ms) TX="{cmd}" -> RX="{sim_reply}"')
+            return sim_reply
 
         try:
             ip = self.ip_addr.get()
