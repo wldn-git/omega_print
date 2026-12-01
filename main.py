@@ -5783,27 +5783,83 @@ class OmegaBatchApp:
         # Tandai di tabel dan riwayat
         self.count_ng += 1
         self.ng_list.append(item_id)
-        self.tree.item(item_id, tags=('ng',))
         st_rem_txt = tr("st_removed_manual")
-        self.tree.set(item_id, "status", st_rem_txt)
+        s_manual = "(Dilepas Manual)"
+        try:
+            if hasattr(self, 'tree') and self.tree:
+                if item_id in self.tree.get_children():
+                    self.tree.item(item_id, tags=('ng',))
+                    self.tree.set(item_id, "status", st_rem_txt)
+                    if "r1" in self.tree["columns"]:
+                        self.tree.set(item_id, "r1", s_manual)
+                    if "r2" in self.tree["columns"]:
+                        self.tree.set(item_id, "r2", s_manual)
+                else:
+                    self.tree.insert("", 0, iid=item_id, values=(val[0], val[1], val[2], val[3], st_rem_txt, s_manual, s_manual), tags=('ng',))
+        except Exception as e_tree:
+            self.log_msg(f"[WARNING] Gagal update baris tree removed: {e_tree}")
+
         if item_id in self.table_items_data:
             self.table_items_data[item_id]['status'] = st_rem_txt
             self.table_items_data[item_id]['status_key'] = "st_removed_manual"
             self.table_items_data[item_id]['status_args'] = {}
+            self.table_items_data[item_id]['r1'] = s_manual
+            self.table_items_data[item_id]['r2'] = s_manual
         
         self.history_records.append({
             "Cycle": self.print_cycle,
             "Time Stamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "No": val[0], "SKU": val[1], "QR": val[2], "Matl Code": val[3],
             "Status": "REMOVED",
-            "Scanner 1": "(Dilepas Manual)",
-            "Scanner 2": "(Dilepas Manual)"
+            "Scanner 1": s_manual,
+            "Scanner 2": s_manual
         })
 
         self.log_msg(f"[RESYNC] Kardus No.{box_no} ({box_sku}) dikeluarkan dari antrean software (Koreksi Desinkronisasi).")
 
         # Update penghitungan judgment batch sebelum update_live_stats
+        if not hasattr(self, 'current_judgments'):
+            self.current_judgments = 0
         self.current_judgments += 1
+
+        # Perbarui kartu SEDANG DIPROSES ke kupon aktif berikutnya
+        next_coupon = "-"
+        next_order = self.current_judgments + 1
+        next_sku = "-"
+        next_mat = "-"
+        next_batch = getattr(self, 'selected_batch', '-')
+        next_status = tr("status_waiting")
+
+        if self.waiting_queue:
+            next_id = self.waiting_queue[0]
+            next_row = self.table_items_data.get(next_id, {})
+            next_coupon = next_row.get('qr', '-')
+            next_order = next_row.get('no', 0)
+            next_sku = next_row.get('sku', next_sku)
+            next_mat = next_row.get('mat', next_mat)
+            next_status = tr("status_printing")
+        elif self.current_judgments < self.expected_total_judgments and hasattr(self, 'raw_master_batch_data') and self.current_judgments < len(self.raw_master_batch_data):
+            next_r = self.raw_master_batch_data[self.current_judgments]
+            next_coupon = next_r.get('Coupon', '-')
+            next_order = self.current_judgments + 1
+            next_sku = next_r.get('SKU', next_sku)
+            next_mat = next_r.get('Material', next_mat)
+            next_status = tr("status_waiting")
+        elif self.current_judgments >= self.expected_total_judgments:
+            next_coupon = "SELESAI"
+            next_status = "SELESAI"
+
+        self.update_active_coupon_display(
+            coupon=next_coupon,
+            order=next_order,
+            total=self.expected_total_judgments,
+            batch=next_batch,
+            sku=next_sku,
+            material=next_mat,
+            status=next_status,
+            r1="-",
+            r2="-"
+        )
 
         self.update_live_stats()
         self.update_queue_ui()

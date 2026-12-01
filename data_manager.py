@@ -592,7 +592,7 @@ class DataManager:
             "total": len(df),
             "ready": statuses.count("READY"),
             "ok": statuses.count("OK"),
-            "ng": statuses.count("NG"),
+            "ng": statuses.count("NG") + statuses.count("REMOVED"),
             "unused": statuses.count("UNUSED"),
             "sku": sku,
             "material": mat
@@ -736,8 +736,8 @@ class DataManager:
         
         df_history = pd.DataFrame(history_records) if history_records else pd.DataFrame(columns=["No", "SKU", "Coupon QR", "Material Code", "Status", "Scanner 1", "Scanner 2"])
         total_ok = len(df_history[df_history['Status'] == 'OK']) if 'Status' in df_history.columns else 0
-        total_ng = len(df_history[df_history['Status'] == 'NG']) if 'Status' in df_history.columns else 0
-        total_printed = len(df_history[df_history['Status'].isin(['OK', 'NG'])]) if 'Status' in df_history.columns else len(df_history)
+        total_ng = len(df_history[df_history['Status'].isin(['NG', 'REMOVED'])]) if 'Status' in df_history.columns else 0
+        total_printed = len(df_history[df_history['Status'].isin(['OK', 'NG', 'REMOVED'])]) if 'Status' in df_history.columns else len(df_history)
 
         summary_data = {
             "PO": [po if po else "-"],
@@ -936,7 +936,7 @@ class DataManager:
 
         total_judged = len(judged_records)
         total_ok = sum(1 for r in judged_records if str(r.get("Status", "")).upper() == "OK")
-        total_ng = sum(1 for r in judged_records if str(r.get("Status", "")).upper() == "NG")
+        total_ng = sum(1 for r in judged_records if str(r.get("Status", "")).upper() in ("NG", "REMOVED"))
         total_unused = max(0, target_total - total_judged)
 
         records = list(judged_records)
