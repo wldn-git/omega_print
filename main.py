@@ -2128,7 +2128,7 @@ class OmegaBatchApp:
     # HELPER METODE SELEKSI PO & BATCH UNTUK TAB PRINT QR (ver5.0)
     # ==============================================================
     def populate_po_batch_selectors(self):
-        """Memperbarui dropdown seleksi PO dan Batch untuk Tab Print QR tanpa auto-import"""
+        """Memperbarui dropdown seleksi PO dan Batch untuk Tab Print QR (mendukung PO kosong/null)"""
         if not hasattr(self, 'cb_active_po') or not hasattr(self, 'cb_active_batch'):
             return
         pos = self.data_manager.get_available_pos()
@@ -2141,15 +2141,18 @@ class OmegaBatchApp:
 
         if cur_po and cur_po in pos and cur_batch and cur_batch in batches:
             self.on_batch_selected()
-        elif cur_po and cur_po in pos:
-            self.on_po_selected()
         elif cur_batch and cur_batch in batches:
             self.on_batch_selected()
-        elif len(pos) == 1 and len(batches) == 1:
-            self.cb_active_po.set(pos[0])
-            self.cb_active_batch.set(batches[0])
-            self.selected_po = pos[0]
-            self.selected_batch = batches[0]
+        elif cur_po and cur_po in pos:
+            self.on_po_selected()
+        elif len(batches) == 1:
+            b0 = batches[0]
+            b_pos = self.data_manager.get_pos_for_batch(b0)
+            p0 = b_pos[0] if b_pos else ""
+            self.cb_active_po.set(p0 if p0 else "-")
+            self.cb_active_batch.set(b0)
+            self.selected_po = p0
+            self.selected_batch = b0
             self.on_batch_selected()
         else:
             self.cb_active_po.set("")
@@ -2169,14 +2172,14 @@ class OmegaBatchApp:
             return
         self._syncing_po_batch = True
         try:
-            po_val = self.cb_active_po.get().strip()
+            po_raw = self.cb_active_po.get().strip()
+            po_val = "" if po_raw in ("-", "(Tanpa PO)", "(No PO)") else po_raw
             self.selected_po = po_val
             batches = self.data_manager.get_available_batches(po=po_val) if po_val else self.data_manager.get_available_batches()
             self.cb_active_batch['values'] = batches
             cur_b = self.cb_active_batch.get().strip()
 
             if len(batches) == 1:
-                # Hanya ada 1 batch untuk PO ini -> otomatis pilih batch tersebut
                 self.cb_active_batch.set(batches[0])
                 self.selected_batch = batches[0]
                 self._update_selected_batch_info(po_val, batches[0])
@@ -2195,7 +2198,7 @@ class OmegaBatchApp:
             self._syncing_po_batch = False
 
     def on_batch_selected(self, event=None):
-        """Dipanggil saat nomor Batch dipilih - otomatis mengisi nomor PO yang berelasi dan menampilkan kesiapan"""
+        """Dipanggil saat nomor Batch dipilih - otomatis menyelaraskan PO (atau membiarkan kosong jika PO null)"""
         if getattr(self, '_syncing_po_batch', False):
             return
         if not hasattr(self, 'cb_active_batch'):
@@ -2205,21 +2208,26 @@ class OmegaBatchApp:
             batch_val = self.cb_active_batch.get().strip()
             self.selected_batch = batch_val
 
-            # Hubungkan batch dengan PO secara otomatis jika belum cocok
             if batch_val:
                 pos = self.data_manager.get_pos_for_batch(batch_val)
                 cur_po = self.cb_active_po.get().strip()
-                if pos and (not cur_po or cur_po not in pos):
-                    self.cb_active_po.set(pos[0])
-                    self.selected_po = pos[0]
-                    # Update daftar batch untuk PO ini
-                    self.cb_active_batch['values'] = self.data_manager.get_available_batches(po=pos[0])
-                    self.cb_active_batch.set(batch_val)
-                elif cur_po:
-                    self.selected_po = cur_po
+                if cur_po in ("-", "(Tanpa PO)", "(No PO)"):
+                    cur_po = ""
+                if pos:
+                    if not cur_po or cur_po not in pos:
+                        self.cb_active_po.set(pos[0])
+                        self.selected_po = pos[0]
+                        self.cb_active_batch['values'] = self.data_manager.get_available_batches(po=pos[0])
+                        self.cb_active_batch.set(batch_val)
+                    else:
+                        self.selected_po = cur_po
+                else:
+                    # Batch valid tanpa PO (PO null)
+                    self.cb_active_po.set("-")
+                    self.selected_po = ""
 
             po_val = getattr(self, 'selected_po', '')
-            if po_val and batch_val:
+            if batch_val:
                 self._update_selected_batch_info(po_val, batch_val)
             else:
                 if hasattr(self, 'btn_init_batch'):
@@ -2231,7 +2239,8 @@ class OmegaBatchApp:
 
     def _update_selected_batch_info(self, po_val, batch_val):
         """Helper untuk memperbarui tampilan info chip dan status tombol Inisialisasi Batch"""
-        summary = self.data_manager.get_batch_summary(po_val, batch_val)
+        po_filter = po_val if po_val and po_val not in ("-", "(Tanpa PO)", "(No PO)") else "-"
+        summary = self.data_manager.get_batch_summary(po_filter, batch_val)
         ready_cnt = summary.get('ready', 0)
         sku_val = summary.get('sku', '-')
         chip_txt = tr("lbl_batch_ready_count", count=ready_cnt, sku=sku_val)
@@ -2241,22 +2250,24 @@ class OmegaBatchApp:
             self.btn_init_batch.config(state="normal" if ready_cnt > 0 else "disabled")
 
     def on_init_batch_clicked(self):
-        """Menampilkan dialog konfirmasi inisialisasi batch cetak sesuai permintaan pengguna"""
-        po = self.cb_active_po.get().strip()
+        """Menampilkan dialog konfirmasi inisialisasi batch cetak (mendukung PO kosong/null)"""
+        po_raw = self.cb_active_po.get().strip()
+        po = "" if po_raw in ("-", "(Tanpa PO)", "(No PO)") else po_raw
         batch = self.cb_active_batch.get().strip()
-        if not po or not batch:
+        if not batch:
             return
-        summary = self.data_manager.get_batch_summary(po, batch)
+        po_filter = po if po else "-"
+        summary = self.data_manager.get_batch_summary(po_filter, batch)
         ready_cnt = summary.get('ready', 0)
         if ready_cnt <= 0:
             messagebox.showwarning(
                 "Batch Kosong",
-                f"Tidak ada kupon berstatus READY untuk Batch: {batch} (PO: {po}).",
+                f"Tidak ada kupon berstatus READY untuk Batch: {batch} (PO: {po if po else '-'}).",
                 parent=self.root
             )
             return
 
-        confirm_msg = tr("confirm_init_batch_body", batch=batch, po=po, count=ready_cnt)
+        confirm_msg = tr("confirm_init_batch_body", batch=batch, po=(po if po else "-"), count=ready_cnt)
         ans = messagebox.askyesno(
             tr("confirm_init_batch_title"),
             confirm_msg,
@@ -2268,8 +2279,12 @@ class OmegaBatchApp:
         self.load_batch_from_master(po, batch)
 
     def load_batch_from_master(self, po: str, batch: str):
-        """Memuat antrean kupon siap cetak (READY) dari master queue ke memory kerja Tab Print QR"""
-        df_batch = self.data_manager.get_master_queue(po=po, batch=batch)
+        """Memuat antrean kupon siap cetak (READY) dari master queue ke memory kerja Tab Print QR (mendukung PO null)"""
+        po_clean = "" if (not po or str(po).strip() in ("-", "(Tanpa PO)", "(No PO)")) else str(po).strip()
+        po_filter = po_clean if po_clean else "-"
+        df_batch = self.data_manager.get_master_queue(po=po_filter, batch=batch)
+        if df_batch.empty and not po_clean:
+            df_batch = self.data_manager.get_master_queue(po=None, batch=batch)
         if df_batch.empty:
             messagebox.showwarning("Perhatian", "Data antrean master kosong.", parent=self.root)
             return
@@ -2279,10 +2294,10 @@ class OmegaBatchApp:
             messagebox.showwarning("Perhatian", f"Semua kupon pada Batch: {batch} sudah selesai diproses.", parent=self.root)
             return
 
-        self.selected_po = po
-        self.selected_batch = batch
-        self.current_filename = f"PO_{po}_Batch_{batch}.xlsx"
-        self.current_work_order_id = f"PO_{po}_Batch_{batch}"
+        self.selected_po = po_clean
+        self.selected_batch = str(batch).strip()
+        self.current_filename = f"PO_{po_clean}_Batch_{batch}.xlsx" if po_clean else f"Batch_{batch}.xlsx"
+        self.current_work_order_id = f"PO_{po_clean}_Batch_{batch}" if po_clean else f"Batch_{batch}"
         self.df = df_batch
         self.total_load_data = len(df_ready)
         self.total_valid_print_data = len(df_ready)
@@ -2296,16 +2311,28 @@ class OmegaBatchApp:
             self.tree.delete(item)
         self.table_items_data.clear()
 
-        # Siapkan struktur data kupon siap cetak
+        # Siapkan struktur data kupon siap cetak (termasuk PO, Batch, Remark, Tanggal Generate)
         self.batch_item_keys = []
         for idx, row in enumerate(self.raw_master_batch_data):
             iid = f"batch_{idx+1}"
             self.batch_item_keys.append(iid)
+            row_po = str(row.get("PO", po_clean) or "").strip()
+            if row_po in ("-", "nan", "None"):
+                row_po = ""
+            row_batch = str(row.get("Batch", self.selected_batch) or "").strip()
+            row_remark = str(row.get("Remark", "") or "").strip()
+            if row_remark in ("-", "nan", "None"):
+                row_remark = ""
+            row_tgl_gen = str(row.get("Tanggal_Generate", row.get("Tanggal Generate", "")) or "").strip()
             self.table_items_data[iid] = {
                 'no': idx + 1,
                 'sku': str(row.get("SKU", "-")),
                 'qr': str(row.get("Coupon", "-")),
                 'mat': str(row.get("Material", "-")),
+                'po': row_po,
+                'batch': row_batch,
+                'remark': row_remark,
+                'tanggal_generate': row_tgl_gen,
                 'status': tr("status_waiting"),
                 'status_key': "status_waiting",
                 'status_args': {},
@@ -2328,8 +2355,9 @@ class OmegaBatchApp:
         )
 
         # Update chip keterangan batch
-        summary = self.data_manager.get_batch_summary(po, batch)
-        chip_txt = f"SKU: {summary['sku']} | Mat: {summary['material']} | PO: {po} | Batch: {batch} | Total: {len(df_ready)} Box"
+        summary = self.data_manager.get_batch_summary(po_filter, batch)
+        po_disp_chip = po_clean if po_clean else "-"
+        chip_txt = f"SKU: {summary['sku']} | Mat: {summary['material']} | PO: {po_disp_chip} | Batch: {batch} | Total: {len(df_ready)} Box"
         if hasattr(self, 'lbl_batch_info_chip'):
             self.lbl_batch_info_chip.config(text=self._format_chip_text(chip_txt, max_len=55))
 
@@ -2354,7 +2382,7 @@ class OmegaBatchApp:
             self.btn_batch_print.config(state="normal")
 
         # Log & auto start
-        self.log_msg(f"[BATCH INIT] PO: {po} | Batch: {batch} diinisialisasi ({len(df_ready)} siap cetak).")
+        self.log_msg(f"[BATCH INIT] PO: {po_disp_chip} | Batch: {batch} diinisialisasi ({len(df_ready)} siap cetak).")
         threading.Thread(target=self.auto_start_printer, daemon=True).start()
         self.start_warmup_lock(10)
 
@@ -4856,7 +4884,7 @@ class OmegaBatchApp:
                         if c:
                             unprinted_coupons.append(str(c))
 
-            if po_cur and batch_cur:
+            if batch_cur:
                 try:
                     self.data_manager.mark_batch_unused(po_cur, batch_cur)
                 except Exception as e:
@@ -5637,13 +5665,29 @@ class OmegaBatchApp:
             box_qr  = str(val[2])
             box_mat = str(val[3])
         
+        now_dt_judge = datetime.datetime.now()
+        now_packing_ts = now_dt_judge.strftime("%d-%m-%Y %H:%M:%S")
+        now_iso_ts = now_dt_judge.strftime("%Y-%m-%d %H:%M:%S")
+        box_po = row_data.get('po', getattr(self, 'selected_po', '')) if row_data else getattr(self, 'selected_po', '')
+        box_batch = row_data.get('batch', getattr(self, 'selected_batch', '')) if row_data else getattr(self, 'selected_batch', '')
+        box_remark = row_data.get('remark', '') if row_data else ''
+        box_tgl_gen = row_data.get('tanggal_generate', '') if row_data else ''
+
         s1_str = str(side1_val) if side1_val is not None else ("PASS" if is_ok else "FAIL")
         s2_str = str(side2_val) if side2_val is not None else ("PASS" if is_ok else "FAIL")
         
         self.history_records.append({
             "Cycle": self.print_cycle,
-            "Time Stamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "Time Stamp": now_iso_ts,
             "No": box_no, "SKU": box_sku, "QR": box_qr, "Matl Code": box_mat,
+            "ProductSKU": box_sku,
+            "CouponCode": box_qr,
+            "MaterialCode": box_mat,
+            "PO": box_po,
+            "Batch": box_batch,
+            "Tanggal Packing": now_packing_ts,
+            "Remark": box_remark,
+            "Tanggal Generate": box_tgl_gen,
             "Status": "PASS" if is_ok else "FAIL",
             "Scanner 1": s1_str,
             "Scanner 2": s2_str
@@ -5864,10 +5908,24 @@ class OmegaBatchApp:
             self.table_items_data[item_id]['r1'] = s_manual
             self.table_items_data[item_id]['r2'] = s_manual
         
+        now_dt_rem = datetime.datetime.now()
+        rem_po = row_data.get('po', getattr(self, 'selected_po', '')) if row_data else getattr(self, 'selected_po', '')
+        rem_batch = row_data.get('batch', getattr(self, 'selected_batch', '')) if row_data else getattr(self, 'selected_batch', '')
+        rem_remark = row_data.get('remark', '') if row_data else ''
+        rem_tgl_gen = row_data.get('tanggal_generate', '') if row_data else ''
+
         self.history_records.append({
             "Cycle": self.print_cycle,
-            "Time Stamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "Time Stamp": now_dt_rem.strftime("%Y-%m-%d %H:%M:%S"),
             "No": val[0], "SKU": val[1], "QR": val[2], "Matl Code": val[3],
+            "ProductSKU": val[1],
+            "CouponCode": val[2],
+            "MaterialCode": val[3],
+            "PO": rem_po,
+            "Batch": rem_batch,
+            "Tanggal Packing": now_dt_rem.strftime("%d-%m-%Y %H:%M:%S"),
+            "Remark": rem_remark,
+            "Tanggal Generate": rem_tgl_gen,
             "Status": "REMOVED",
             "Scanner 1": s_manual,
             "Scanner 2": s_manual
@@ -6190,21 +6248,33 @@ class OmegaBatchApp:
         po_cur = getattr(self, 'selected_po', '')
         batch_cur = getattr(self, 'selected_batch', '')
 
-        # Masukkan seluruh kupon yang belum divalidasi ke records dengan status UNUSED (sesuai UX ver5.0)
-        # agar tercantum di lembar kerja DATA PRODUKSI Excel, file CSV, dan masuk index duplikasi
-        now_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        # Masukkan seluruh kupon yang belum divalidasi ke records dengan status UNUSED (Tanggal Packing dikosongkan)
         if total_unused > 0:
             total_judged = len(records)
             if hasattr(self, 'raw_master_batch_data') and self.raw_master_batch_data:
                 for idx, r in enumerate(self.raw_master_batch_data[total_judged:]):
                     c_code = str(r.get("Coupon", "") or r.get("coupon", "") or r.get("QR", "") or r.get("Coupon QR", "-"))
+                    r_sku = str(r.get("SKU", "-"))
+                    r_mat = str(r.get("Material", "-"))
+                    r_po = str(r.get("PO", po_cur) or "").strip()
+                    r_batch = str(r.get("Batch", batch_cur) or "").strip()
+                    r_rem = str(r.get("Remark", "") or "").strip()
+                    r_tgen = str(r.get("Tanggal_Generate", r.get("Tanggal Generate", "")) or "").strip()
                     records.append({
                         "Cycle": cycle,
-                        "Time Stamp": now_ts,
+                        "Time Stamp": "",
                         "No": total_judged + idx + 1,
-                        "SKU": str(r.get("SKU", "-")),
+                        "SKU": r_sku,
                         "QR": c_code,
-                        "Matl Code": str(r.get("Material", "-")),
+                        "Matl Code": r_mat,
+                        "ProductSKU": r_sku,
+                        "CouponCode": c_code,
+                        "MaterialCode": r_mat,
+                        "PO": r_po,
+                        "Batch": r_batch,
+                        "Tanggal Packing": "",
+                        "Remark": r_rem,
+                        "Tanggal Generate": r_tgen,
                         "Status": "UNUSED",
                         "Scanner 1": "-",
                         "Scanner 2": "-"
@@ -6213,13 +6283,24 @@ class OmegaBatchApp:
                 for idx, k in enumerate(self.batch_item_keys[total_judged:]):
                     if k in self.table_items_data:
                         row_item = self.table_items_data[k]
+                        r_sku = str(row_item.get("sku", "-"))
+                        r_qr = str(row_item.get("qr", "-"))
+                        r_mat = str(row_item.get("mat", "-"))
                         records.append({
                             "Cycle": cycle,
-                            "Time Stamp": now_ts,
+                            "Time Stamp": "",
                             "No": total_judged + idx + 1,
-                            "SKU": str(row_item.get("sku", "-")),
-                            "QR": str(row_item.get("qr", "-")),
-                            "Matl Code": str(row_item.get("mat", "-")),
+                            "SKU": r_sku,
+                            "QR": r_qr,
+                            "Matl Code": r_mat,
+                            "ProductSKU": r_sku,
+                            "CouponCode": r_qr,
+                            "MaterialCode": r_mat,
+                            "PO": str(row_item.get("po", po_cur) or "").strip(),
+                            "Batch": str(row_item.get("batch", batch_cur) or "").strip(),
+                            "Tanggal Packing": "",
+                            "Remark": str(row_item.get("remark", "") or "").strip(),
+                            "Tanggal Generate": str(row_item.get("tanggal_generate", "") or "").strip(),
                             "Status": "UNUSED",
                             "Scanner 1": "-",
                             "Scanner 2": "-"
@@ -6283,11 +6364,11 @@ class OmegaBatchApp:
                                 self.log_msg(f"[API WARNING] Gagal sinkronisasi batch ke Sistem Utama: {res}")
                         threading.Thread(target=_send_batch_api, daemon=True).start()
 
-                    # Hapus data batch yang selesai dari antrean master (ver5.0)
-                    if po_cur and batch_cur:
+                    # Hapus data batch yang selesai dari antrean master (mendukung PO null)
+                    if batch_cur:
                         try:
-                            self.data_manager.clear_master_items(po=po_cur, batch=batch_cur)
-                            self.log_msg(f"-> [MASTER QUEUE] Batch {batch_cur} (PO: {po_cur}) berhasil disinkronisasi & dihapus dari antrean master.")
+                            self.data_manager.clear_master_items(po=(po_cur if po_cur else "-"), batch=batch_cur)
+                            self.log_msg(f"-> [MASTER QUEUE] Batch {batch_cur} (PO: {po_cur if po_cur else '-'}) berhasil disinkronisasi & dihapus dari antrean master.")
                         except Exception as e_del:
                             self.log_msg(f"-> [MASTER QUEUE WARNING] Gagal menghapus batch dari antrean: {e_del}")
 
@@ -6413,7 +6494,8 @@ class OmegaBatchApp:
         f_btns.pack(fill=tk.X, side=tk.BOTTOM)
 
         def _do_download_report():
-            default_fn = f"Report_PO_{po}_Batch_{batch}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+            po_fn = "" if (not po or str(po).strip() == "-") else f"PO_{po}_"
+            default_fn = f"Report_{po_fn}Batch_{batch}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
             fp = filedialog.asksaveasfilename(
                 parent=dlg,
                 title=tr("btn_download_report"),
@@ -6422,7 +6504,7 @@ class OmegaBatchApp:
                 filetypes=[("CSV Files", "*.csv"), ("All Files", "*.*")]
             )
             if fp:
-                if self.data_manager.export_batch_records_csv(records, fp):
+                if self.data_manager.export_batch_records_csv(records, fp, po=po, batch=batch):
                     title_done = "Sukses" if i18n.get_lang() == "id" else "Success"
                     msg_done = f"Laporan CSV berhasil diunduh ke:\n{fp}" if i18n.get_lang() == "id" else f"CSV report successfully saved to:\n{fp}"
                     messagebox.showinfo(title_done, msg_done, parent=dlg)

@@ -220,6 +220,79 @@ class DataManager:
         s = s.replace('\r', ' ').replace('\n', ' ').replace('|', '-').replace(':', '-')
         return s.strip()
 
+    @staticmethod
+    def _normalize_batch_int(val):
+        """
+        Memvalidasi dan menormalisasi nilai Batch sebagai INTEGER.
+        Mengembalikan tuple: (is_valid: bool, int_val: int|None, str_val: str)
+        """
+        if val is None:
+            return False, None, ""
+        s = str(val).strip()
+        if not s or s.lower() == "nan" or s == "-":
+            return False, None, ""
+        # Tangani angka float dari Excel (misal '12344321.0')
+        if s.endswith(".0"):
+            s_cand = s[:-2]
+            if s_cand.lstrip("+-").isdigit():
+                s = s_cand
+        try:
+            if s.lstrip("+-").isdigit():
+                iv = int(s)
+                return True, iv, str(iv)
+        except Exception:
+            pass
+        return False, None, s
+
+    @staticmethod
+    def _format_date_dmy(val) -> str:
+        """Mempertahankan atau memformat tanggal ke DD-MM-YYYY (misal '26-11-2026'). Kosong -> ''."""
+        if val is None:
+            return ""
+        s = str(val).strip()
+        if not s or s.lower() == "nan" or s == "-":
+            return ""
+        # Jika pandas/Excel mengembalikan format ISO 'YYYY-MM-DD' atau 'YYYY-MM-DD 00:00:00'
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d-%m-%Y %H:%M:%S", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d"):
+            try:
+                dt = datetime.datetime.strptime(s, fmt)
+                return dt.strftime("%d-%m-%Y")
+            except ValueError:
+                continue
+        return s
+
+    @staticmethod
+    def _format_packing_ts(val) -> str:
+        """Memformat timestamp Tanggal Packing ke DD-MM-YYYY HH:MM:SS (misal '02-12-2026 06:35:12'). Kosong -> ''."""
+        if val is None:
+            return ""
+        s = str(val).strip()
+        if not s or s.lower() == "nan" or s == "-":
+            return ""
+        for fmt in ("%d-%m-%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%d-%m-%Y", "%Y-%m-%d"):
+            try:
+                dt = datetime.datetime.strptime(s, fmt)
+                return dt.strftime("%d-%m-%Y %H:%M:%S")
+            except ValueError:
+                continue
+        return s
+
+    @staticmethod
+    def _to_iso_ts(val) -> str:
+        """Mengonversi timestamp DD-MM-YYYY HH:MM:SS atau ISO menjadi YYYY-MM-DD HH:MM:SS untuk index internal."""
+        if val is None:
+            return ""
+        s = str(val).strip()
+        if not s or s.lower() == "nan" or s == "-":
+            return ""
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%d-%m-%Y %H:%M:%S", "%d/%m/%Y %H:%M:%S", "%Y-%m-%d", "%d-%m-%Y"):
+            try:
+                dt = datetime.datetime.strptime(s, fmt)
+                return dt.strftime("%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                continue
+        return s
+
     def load_source_file(self, file_path):
         """Membaca file Excel/CSV dengan tipe data string (mempertahankan leading zero seperti '00123')"""
         filename = os.path.basename(file_path)
@@ -235,32 +308,57 @@ class DataManager:
 
         return df, filename
 
+    MASTER_QUEUE_COLUMNS = [
+        "ID", "Upload_Time", "Source_File", "SKU", "Coupon", "Material", "PO", "Batch",
+        "Tanggal_Packing", "Remark", "Tanggal_Generate",
+        "Status", "Reader1", "Reader2", "Judged_Time"
+    ]
+
     def ensure_master_queue(self):
         """Membangun database CSV antrean master (master_queue.csv) jika belum ada"""
         if not os.path.exists(self.master_queue_file):
-            cols = ["ID", "Upload_Time", "Source_File", "SKU", "Coupon", "Material", "PO", "Batch",
-                    "Status", "Reader1", "Reader2", "Judged_Time"]
-            df = pd.DataFrame(columns=cols)
+            df = pd.DataFrame(columns=self.MASTER_QUEUE_COLUMNS)
             df.to_csv(self.master_queue_file, index=False)
 
+    def _read_master_queue_df(self) -> pd.DataFrame:
+        """Membaca master_queue.csv dengan migrasi kolom otomatis agar kompatibel dengan skema lama"""
+        self.ensure_master_queue()
+        if not os.path.exists(self.master_queue_file) or os.stat(self.master_queue_file).st_size == 0:
+            return pd.DataFrame(columns=self.MASTER_QUEUE_COLUMNS)
+        df = pd.read_csv(self.master_queue_file, dtype=str, keep_default_na=False)
+        for col in self.MASTER_QUEUE_COLUMNS:
+            if col not in df.columns:
+                df[col] = ""
+        return df[self.MASTER_QUEUE_COLUMNS]
+
     def generate_excel_template(self, target_filepath: str) -> bool:
-        """Membuat file Excel template kosong dengan kolom standar: ProductSKU, CouponCode, MaterialCode, PO, Batch"""
+        """Membuat file Excel template kosong dengan 8 kolom standar terbaru"""
         try:
-            columns = ["ProductSKU", "CouponCode", "MaterialCode", "PO", "Batch"]
+            columns = [
+                "ProductSKU", "CouponCode", "MaterialCode", "PO",
+                "Batch", "Tanggal Packing", "Remark", "Tanggal Generate"
+            ]
+            today_dmy = datetime.datetime.now().strftime("%d-%m-%Y")
             sample_data = [
                 {
                     "ProductSKU": "NK6172",
                     "CouponCode": "L6DJMTH7CX",
                     "MaterialCode": "NK6172-E084A-10256",
-                    "PO": "1100001141",
-                    "Batch": "21272301"
+                    "PO": "",
+                    "Batch": 21272301,
+                    "Tanggal Packing": "",
+                    "Remark": "",
+                    "Tanggal Generate": today_dmy
                 },
                 {
                     "ProductSKU": "NK6172",
                     "CouponCode": "L6J3YL1ZCZ",
                     "MaterialCode": "NK6172-E084A-10257",
-                    "PO": "1100001141",
-                    "Batch": "21272301"
+                    "PO": "",
+                    "Batch": 21272301,
+                    "Tanggal Packing": "",
+                    "Remark": "",
+                    "Tanggal Generate": today_dmy
                 }
             ]
             df = pd.DataFrame(sample_data, columns=columns)
@@ -350,7 +448,7 @@ class DataManager:
             if df.empty:
                 continue
 
-            # Petakan nama kolom secara fleksibel & case-insensitive
+            # Petakan nama kolom secara fleksibel & case-insensitive (8 kolom standar)
             col_map = {}
             for col in df.columns:
                 c_clean = str(col).strip().lower().replace("_", "").replace(" ", "").replace("-", "")
@@ -364,6 +462,12 @@ class DataManager:
                     col_map["po"] = col
                 elif c_clean in ("batch", "batchnumber", "nobatch", "lot", "lotnumber"):
                     col_map["batch"] = col
+                elif c_clean in ("tanggalpacking", "tglpacking", "packingdate", "packingtime", "packingtimestamp"):
+                    col_map["tanggal_packing"] = col
+                elif c_clean in ("remark", "remarks", "catatan", "keterangan", "note", "notes"):
+                    col_map["remark"] = col
+                elif c_clean in ("tanggalgenerate", "tglgenerate", "generatedate", "createddate", "tglbuat"):
+                    col_map["tanggal_generate"] = col
 
             if "coupon" not in col_map:
                 for r_idx in range(len(df)):
@@ -374,7 +478,7 @@ class DataManager:
                         "SKU": "-",
                         "Coupon": "-",
                         "Material": "-",
-                        "PO": "-",
+                        "PO": "",
                         "Batch": "-",
                         "History_Status": "-",
                         "Reason": "Kolom kupon (CouponCode) tidak ditemukan dalam berkas"
@@ -388,34 +492,42 @@ class DataManager:
                 sku_val = self.sanitize_field(row.get(col_map["sku"], "-")) if "sku" in col_map else "-"
                 coupon_val = self.sanitize_field(row.get(col_map["coupon"], ""))
                 mat_val = self.sanitize_field(row.get(col_map["material"], "-")) if "material" in col_map else "-"
-                po_val = self.sanitize_field(row.get(col_map["po"], "-")) if "po" in col_map else "-"
-                batch_val = self.sanitize_field(row.get(col_map["batch"], "-")) if "batch" in col_map else "-"
+                raw_po = self.sanitize_field(row.get(col_map["po"], "")) if "po" in col_map else ""
+                po_val = "" if (not raw_po or raw_po == "-" or raw_po.lower() == "nan") else raw_po
+                raw_batch = self.sanitize_field(row.get(col_map["batch"], "")) if "batch" in col_map else ""
+                raw_tgl_pack = self.sanitize_field(row.get(col_map["tanggal_packing"], "")) if "tanggal_packing" in col_map else ""
+                tgl_pack_val = "" if (not raw_tgl_pack or raw_tgl_pack == "-" or raw_tgl_pack.lower() == "nan") else self._format_packing_ts(raw_tgl_pack)
+                raw_remark = self.sanitize_field(row.get(col_map["remark"], "")) if "remark" in col_map else ""
+                remark_val = "" if (not raw_remark or raw_remark == "-" or raw_remark.lower() == "nan") else raw_remark
+                raw_tgl_gen = row.get(col_map["tanggal_generate"], "") if "tanggal_generate" in col_map else ""
+                tgl_gen_val = self._format_date_dmy(raw_tgl_gen)
 
-                # 1. Validasi Kolom Kosong
+                # 1. Validasi Kolom Wajib (CouponCode wajib, Batch wajib INTEGER; PO & Remark boleh kosong/null)
                 if not coupon_val or coupon_val.lower() == 'nan':
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
-                        "Material": mat_val, "PO": po_val, "Batch": batch_val,
+                        "Material": mat_val, "PO": po_val, "Batch": raw_batch,
                         "History_Status": "-",
                         "Reason": "Kolom kupon kosong"
                     })
                     continue
 
-                if not po_val or po_val == "-" or po_val.lower() == 'nan':
+                if not raw_batch or raw_batch == "-" or raw_batch.lower() == 'nan':
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
-                        "Material": mat_val, "PO": po_val, "Batch": batch_val,
+                        "Material": mat_val, "PO": po_val, "Batch": raw_batch,
                         "History_Status": "-",
-                        "Reason": "Kolom PO kosong"
+                        "Reason": "Kolom Batch kosong"
                     })
                     continue
 
-                if not batch_val or batch_val == "-" or batch_val.lower() == 'nan':
+                is_batch_int, _batch_int, batch_val = self._normalize_batch_int(raw_batch)
+                if not is_batch_int:
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
-                        "Material": mat_val, "PO": po_val, "Batch": batch_val,
+                        "Material": mat_val, "PO": po_val, "Batch": raw_batch,
                         "History_Status": "-",
-                        "Reason": "Kolom Batch kosong"
+                        "Reason": f"Kolom Batch harus bertipe INTEGER (nilai tidak valid: '{raw_batch}')"
                     })
                     continue
 
@@ -500,6 +612,9 @@ class DataManager:
                     "Material": mat_val,
                     "PO": po_val,
                     "Batch": batch_val,
+                    "Tanggal_Packing": tgl_pack_val,
+                    "Remark": remark_val,
+                    "Tanggal_Generate": tgl_gen_val,
                     "Status": "READY",
                     "Reader1": "",
                     "Reader2": "",
@@ -507,11 +622,18 @@ class DataManager:
                 })
                 next_id += 1
 
-        # Simpan valid records ke master_queue.csv
+        # Simpan valid records ke master_queue.csv (migrasi kolom otomatis jika file lama)
         if valid_records:
-            df_valid = pd.DataFrame(valid_records)
-            is_new = not os.path.exists(self.master_queue_file) or os.stat(self.master_queue_file).st_size == 0
-            df_valid.to_csv(self.master_queue_file, mode='a', header=is_new, index=False, encoding='utf-8')
+            df_valid = pd.DataFrame(valid_records, columns=self.MASTER_QUEUE_COLUMNS)
+            if os.path.exists(self.master_queue_file) and os.stat(self.master_queue_file).st_size > 0:
+                try:
+                    df_existing_mq = self._read_master_queue_df()
+                    df_combined = pd.concat([df_existing_mq, df_valid], ignore_index=True)
+                    df_combined.to_csv(self.master_queue_file, index=False, encoding='utf-8')
+                except Exception:
+                    df_valid.to_csv(self.master_queue_file, mode='a', header=False, index=False, encoding='utf-8')
+            else:
+                df_valid.to_csv(self.master_queue_file, index=False, encoding='utf-8')
 
         return {
             "total_loaded": total_loaded,
@@ -533,12 +655,77 @@ class DataManager:
             print(f"Error exporting rejected rows: {e}")
             return False
 
-    def export_batch_records_csv(self, records: list, target_filepath: str) -> bool:
-        """Mengekspor daftar kupon hasil produksi batch ke file CSV"""
+    EXPORT_RECORD_COLUMNS = [
+        "ProductSKU", "CouponCode", "MaterialCode", "PO", "Batch",
+        "Tanggal Packing", "Remark", "Tanggal Generate",
+        "Status", "Scanner 1", "Scanner 2"
+    ]
+
+    def _build_export_records_df(self, records: list, po: str = None, batch: str = None) -> pd.DataFrame:
+        """
+        Menyusun DataFrame laporan 11 kolom standar:
+        ProductSKU, CouponCode, MaterialCode, PO, Batch (INTEGER jika numerik),
+        Tanggal Packing (DD-MM-YYYY HH:MM:SS, kosong untuk UNUSED), Remark,
+        Tanggal Generate (DD-MM-YYYY), Status, Scanner 1, Scanner 2.
+        """
+        if not records:
+            return pd.DataFrame(columns=self.EXPORT_RECORD_COLUMNS)
+
+        default_po = "" if (not po or str(po).strip() in ("-", "nan", "None")) else str(po).strip()
+        default_batch = "" if (not batch or str(batch).strip() in ("-", "nan", "None")) else str(batch).strip()
+
+        rows = []
+        for r in records:
+            st_val = str(r.get("Status", "")).strip()
+            st_upper = st_val.upper()
+
+            sku_val = str(r.get("ProductSKU", r.get("SKU", "")) or "").strip()
+            qr_val = str(r.get("CouponCode", r.get("QR", r.get("Coupon", r.get("Coupon QR", "")))) or "").strip()
+            mat_val = str(r.get("MaterialCode", r.get("Matl Code", r.get("Material", ""))) or "").strip()
+
+            raw_po = r.get("PO", default_po)
+            po_s = str(raw_po).strip() if raw_po is not None else ""
+            if po_s in ("-", "nan", "None"):
+                po_s = ""
+
+            raw_batch = r.get("Batch", default_batch)
+            is_b_int, b_int, b_str = self._normalize_batch_int(raw_batch)
+            batch_cell = b_int if is_b_int else ("" if b_str in ("-", "nan", "None") else b_str)
+
+            if st_upper == "UNUSED":
+                tgl_packing = ""
+            else:
+                raw_tp = r.get("Tanggal Packing", r.get("Tanggal_Packing", r.get("Time Stamp", r.get("Timestamp", ""))))
+                tgl_packing = self._format_packing_ts(raw_tp)
+
+            raw_rem = r.get("Remark", "")
+            rem_s = str(raw_rem).strip() if raw_rem is not None else ""
+            if rem_s in ("-", "nan", "None"):
+                rem_s = ""
+
+            raw_tg = r.get("Tanggal Generate", r.get("Tanggal_Generate", ""))
+            tgl_gen = self._format_date_dmy(raw_tg)
+
+            rows.append({
+                "ProductSKU": sku_val,
+                "CouponCode": qr_val,
+                "MaterialCode": mat_val,
+                "PO": po_s,
+                "Batch": batch_cell,
+                "Tanggal Packing": tgl_packing,
+                "Remark": rem_s,
+                "Tanggal Generate": tgl_gen,
+                "Status": st_val,
+                "Scanner 1": str(r.get("Scanner 1", "") or ""),
+                "Scanner 2": str(r.get("Scanner 2", "") or ""),
+            })
+
+        return pd.DataFrame(rows, columns=self.EXPORT_RECORD_COLUMNS)
+
+    def export_batch_records_csv(self, records: list, target_filepath: str, po: str = None, batch: str = None) -> bool:
+        """Mengekspor daftar kupon hasil produksi batch ke file CSV (format 11 kolom standar)"""
         try:
-            df = pd.DataFrame(records)
-            if 'Cycle' in df.columns:
-                df = df.drop(columns=['Cycle'])
+            df = self._build_export_records_df(records, po=po, batch=batch)
             df.to_csv(target_filepath, index=False, encoding='utf-8')
             return True
         except Exception as e:
@@ -547,18 +734,16 @@ class DataManager:
 
     def get_master_queue(self, po: str = None, batch: str = None, status: str = None) -> pd.DataFrame:
         """Mengambil data antrean master berdasarkan filter PO, Batch, dan/atau Status"""
-        self.ensure_master_queue()
-        if not os.path.exists(self.master_queue_file) or os.stat(self.master_queue_file).st_size == 0:
-            return pd.DataFrame(columns=[
-                "ID", "Upload_Time", "Source_File", "SKU", "Coupon", "Material", "PO", "Batch",
-                "Status", "Reader1", "Reader2", "Judged_Time"
-            ])
         try:
-            df = pd.read_csv(self.master_queue_file, dtype=str, keep_default_na=False)
+            df = self._read_master_queue_df()
             if df.empty:
                 return df
-            if po and str(po).strip().upper() not in ("SEMUA", "ALL", ""):
-                df = df[df['PO'].astype(str).str.strip() == str(po).strip()]
+            if po is not None:
+                po_req = str(po).strip()
+                if po_req.upper() in ("(TANPA PO)", "(NO PO)", "-"):
+                    df = df[df['PO'].astype(str).str.strip().isin(["", "-"])]
+                elif po_req.upper() not in ("SEMUA", "ALL", ""):
+                    df = df[df['PO'].astype(str).str.strip() == po_req]
             if batch and str(batch).strip().upper() not in ("SEMUA", "ALL", ""):
                 df = df[df['Batch'].astype(str).str.strip() == str(batch).strip()]
             if status and str(status).strip().upper() not in ("SEMUA", "ALL", ""):
@@ -573,7 +758,7 @@ class DataManager:
             return df
         except Exception as e:
             print(f"Error reading master queue: {e}")
-            return pd.DataFrame()
+            return pd.DataFrame(columns=self.MASTER_QUEUE_COLUMNS)
 
     def get_available_pos(self, status: str = None) -> list:
         """Mendapatkan daftar nomor PO unik yang tersedia di master queue"""
@@ -676,17 +861,24 @@ class DataManager:
     def mark_batch_unused(self, po: str, batch: str) -> int:
         """
         Menandai seluruh kupon berstatus 'READY' pada PO & Batch terpilih menjadi 'UNUSED'.
+        Mendukung PO kosong/null (mencocokkan berdasarkan Batch + PO kosong).
         Dipanggil saat operator menekan tombol STOP untuk menutup batch.
         """
         self.ensure_master_queue()
         if not os.path.exists(self.master_queue_file):
             return 0
         try:
-            df = pd.read_csv(self.master_queue_file, dtype=str, keep_default_na=False)
-            if df.empty:
+            df = self._read_master_queue_df()
+            if df.empty or not batch:
                 return 0
-            
-            mask = (df['PO'].astype(str).str.strip() == str(po).strip()) & \
+
+            po_s = str(po).strip() if po is not None else ""
+            if po_s in ("", "-", "(Tanpa PO)", "(No PO)"):
+                po_mask = df['PO'].astype(str).str.strip().isin(["", "-"])
+            else:
+                po_mask = df['PO'].astype(str).str.strip() == po_s
+
+            mask = po_mask & \
                    (df['Batch'].astype(str).str.strip() == str(batch).strip()) & \
                    (df['Status'].astype(str).str.strip().str.upper() == 'READY')
             
@@ -700,21 +892,29 @@ class DataManager:
             return 0
 
     def clear_master_items(self, po: str = None, batch: str = None) -> int:
-        """Menghapus baris dari antrean master data (berdasarkan PO/Batch atau keseluruhan)"""
+        """Menghapus baris dari antrean master data (berdasarkan PO/Batch atau keseluruhan, mendukung PO kosong/null)"""
         self.ensure_master_queue()
         if not os.path.exists(self.master_queue_file):
             return 0
         try:
-            df = pd.read_csv(self.master_queue_file, dtype=str, keep_default_na=False)
+            df = self._read_master_queue_df()
             if df.empty:
                 return 0
             initial_count = len(df)
-            if po and batch:
-                df = df[~((df['PO'].astype(str).str.strip() == str(po).strip()) & (df['Batch'].astype(str).str.strip() == str(batch).strip()))]
-            elif po:
-                df = df[df['PO'].astype(str).str.strip() != str(po).strip()]
-            elif batch:
-                df = df[df['Batch'].astype(str).str.strip() != str(batch).strip()]
+            po_s = str(po).strip() if po is not None else ""
+            batch_s = str(batch).strip() if batch is not None else ""
+            if po_s in ("-", "(Tanpa PO)", "(No PO)"):
+                po_s = ""
+
+            if po_s and batch_s:
+                df = df[~((df['PO'].astype(str).str.strip() == po_s) & (df['Batch'].astype(str).str.strip() == batch_s))]
+            elif po_s:
+                df = df[df['PO'].astype(str).str.strip() != po_s]
+            elif batch_s:
+                if po is not None and str(po).strip() in ("", "-", "(Tanpa PO)", "(No PO)"):
+                    df = df[~(df['PO'].astype(str).str.strip().isin(["", "-"]) & (df['Batch'].astype(str).str.strip() == batch_s))]
+                else:
+                    df = df[df['Batch'].astype(str).str.strip() != batch_s]
             else:
                 df = pd.DataFrame(columns=df.columns)
             deleted = initial_count - len(df)
@@ -746,15 +946,22 @@ class DataManager:
             return pd.DataFrame()
 
     def _write_excel_report(self, target_path, df_summary, df_history, current_filename, print_cycle=1, po=None, batch=None):
-        """Helper menulis lembar kerja report Excel secara lengkap (tanpa reprint loop)"""
+        """Helper menulis lembar kerja report Excel: blok Summary di atas + tabel 11 kolom DATA PRODUKSI di bawah"""
         with pd.ExcelWriter(target_path, engine='openpyxl') as writer:
-            title_batch = f"PO: {po} | Batch: {batch}" if po and batch else f"file name: {current_filename}"
+            po_clean = "" if (not po or str(po).strip() in ("-", "nan", "None")) else str(po).strip()
+            batch_clean = "" if (not batch or str(batch).strip() in ("-", "nan", "None")) else str(batch).strip()
+            if po_clean and batch_clean:
+                title_batch = f"PO: {po_clean} | Batch: {batch_clean}"
+            elif batch_clean:
+                title_batch = f"Batch: {batch_clean}"
+            else:
+                title_batch = f"file name: {current_filename}"
             pd.DataFrame(columns=["history print"]).to_excel(writer, index=False, startrow=0, startcol=0)
             pd.DataFrame(columns=[title_batch]).to_excel(writer, index=False, startrow=1, startcol=0)
             pd.DataFrame(columns=["summary"]).to_excel(writer, index=False, startrow=3, startcol=3)
             df_summary.to_excel(writer, index=False, startrow=4, startcol=0)
             
-            # Tulis data riwayat produksi
+            # Tulis data riwayat produksi (11 kolom standar)
             pd.DataFrame(columns=["DATA PRODUKSI"]).to_excel(writer, index=False, startrow=7, startcol=0)
             clean_df_history = df_history.copy()
             if 'Cycle' in clean_df_history.columns:
@@ -766,15 +973,20 @@ class DataManager:
         history_records = history_records or []
         if not history_records and total_unused == 0: return False, "Tidak ada data history."
         
-        df_history = pd.DataFrame(history_records) if history_records else pd.DataFrame(columns=["No", "SKU", "Coupon QR", "Material Code", "Status", "Scanner 1", "Scanner 2"])
+        po_clean = "" if (not po or str(po).strip() in ("-", "nan", "None")) else str(po).strip()
+        batch_clean = "" if (not batch or str(batch).strip() in ("-", "nan", "None")) else str(batch).strip()
+        is_b_int, b_int, _ = self._normalize_batch_int(batch_clean)
+        batch_summary_val = b_int if is_b_int else (batch_clean if batch_clean else "-")
+
+        df_history = self._build_export_records_df(history_records, po=po_clean, batch=batch_clean)
         st_upper = df_history['Status'].astype(str).str.strip().str.upper() if 'Status' in df_history.columns else pd.Series(dtype=str)
         total_pass = int(st_upper.isin(['PASS', 'OK']).sum()) if 'Status' in df_history.columns else 0
         total_fail = int(st_upper.isin(['FAIL', 'NG', 'REMOVED']).sum()) if 'Status' in df_history.columns else 0
         total_printed = int(st_upper.isin(['PASS', 'OK', 'FAIL', 'NG', 'REMOVED']).sum()) if 'Status' in df_history.columns else len(df_history)
 
         summary_data = {
-            "PO": [po if po else "-"],
-            "Batch": [batch if batch else "-"],
+            "PO": [po_clean if po_clean else "-"],
+            "Batch": [batch_summary_val],
             "Load Data": [total_load_data],
             "Total Print": [total_printed],
             "Total PASS": [total_pass],
@@ -792,8 +1004,10 @@ class DataManager:
         
         timestamp_now = now.strftime('%Y%m%d_%H%M%S')
         is_interrupted = bool(current_filename and "INTERRUPTED" in str(current_filename).upper())
-        if po and batch:
-            clean_base = f"PO_{po}_Batch_{batch}_INTERRUPTED" if is_interrupted else f"PO_{po}_Batch_{batch}"
+        if po_clean and batch_clean:
+            clean_base = f"PO_{po_clean}_Batch_{batch_clean}_INTERRUPTED" if is_interrupted else f"PO_{po_clean}_Batch_{batch_clean}"
+        elif batch_clean:
+            clean_base = f"Batch_{batch_clean}_INTERRUPTED" if is_interrupted else f"Batch_{batch_clean}"
         else:
             clean_base = os.path.splitext(current_filename)[0] if current_filename and str(current_filename).strip().lower() != 'nan' else "Batch"
         clean_source = current_filename if current_filename and str(current_filename).strip().lower() != 'nan' else f"{clean_base}.xlsx"
@@ -971,17 +1185,22 @@ class DataManager:
         records = list(judged_records)
         now_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-        # Tambahkan kupon sisa sebagai UNUSED
+        # Tambahkan kupon sisa sebagai UNUSED (Tanggal Packing dikosongkan sesuai spesifikasi)
         if total_unused > 0:
             if raw_coupons and len(raw_coupons) > total_judged:
                 for idx, c_item in enumerate(raw_coupons[total_judged:]):
                     records.append({
                         "Cycle": 1,
-                        "Time Stamp": now_ts,
+                        "Time Stamp": "",
                         "No": total_judged + idx + 1,
-                        "SKU": str(c_item.get("sku", c_item.get("ProductSKU", "-"))),
-                        "QR": str(c_item.get("qr", c_item.get("coupon", c_item.get("CouponCode", "-")))),
-                        "Matl Code": str(c_item.get("mat", c_item.get("MaterialCode", "-"))),
+                        "SKU": str(c_item.get("sku", c_item.get("SKU", c_item.get("ProductSKU", "-")))),
+                        "QR": str(c_item.get("qr", c_item.get("coupon", c_item.get("Coupon", c_item.get("CouponCode", "-"))))),
+                        "Matl Code": str(c_item.get("mat", c_item.get("Material", c_item.get("MaterialCode", "-")))),
+                        "PO": str(c_item.get("po", c_item.get("PO", "" if po == "-" else po))),
+                        "Batch": str(c_item.get("batch", c_item.get("Batch", batch))),
+                        "Tanggal Packing": "",
+                        "Remark": str(c_item.get("remark", c_item.get("Remark", ""))),
+                        "Tanggal Generate": str(c_item.get("tanggal_generate", c_item.get("Tanggal_Generate", c_item.get("Tanggal Generate", "")))),
                         "Status": "UNUSED",
                         "Scanner 1": "-",
                         "Scanner 2": "-"
@@ -990,18 +1209,23 @@ class DataManager:
                 for idx in range(total_unused):
                     records.append({
                         "Cycle": 1,
-                        "Time Stamp": now_ts,
+                        "Time Stamp": "",
                         "No": total_judged + idx + 1,
                         "SKU": "-",
                         "QR": f"UNUSED-{total_judged + idx + 1}",
                         "Matl Code": "-",
+                        "PO": "" if po == "-" else po,
+                        "Batch": batch,
+                        "Tanggal Packing": "",
+                        "Remark": "",
+                        "Tanggal Generate": "",
                         "Status": "UNUSED",
                         "Scanner 1": "-",
                         "Scanner 2": "-"
                     })
 
         # Generate nama file laporan dengan keterangan INTERRUPTED
-        clean_fn = source_fn if source_fn else f"PO_{po}_Batch_{batch}"
+        clean_fn = source_fn if source_fn else (f"PO_{po}_Batch_{batch}" if (po and po != "-") else f"Batch_{batch}")
         if not clean_fn.endswith("_INTERRUPTED"):
             report_fn = f"{clean_fn}_INTERRUPTED"
         else:
@@ -1019,8 +1243,8 @@ class DataManager:
             total_unused=total_unused
         )
 
-        # Tandai sisa di master_queue.csv menjadi UNUSED
-        if po and batch and po != "-" and batch != "-":
+        # Tandai sisa di master_queue.csv menjadi UNUSED (mendukung PO kosong/null)
+        if batch and batch != "-":
             try:
                 self.mark_batch_unused(po, batch)
             except Exception as e_mu:
@@ -1057,26 +1281,32 @@ class DataManager:
         return True
 
     def _parse_excel_for_coupons(self, filepath, source_name='', report_rel=''):
-        """Membaca file report Excel lama untuk mengekstrak kupon yang pernah tercetak"""
+        """Membaca file report Excel (format 11 kolom baru maupun format lama) untuk mengekstrak kupon yang pernah tercetak"""
         coupons = []
         try:
             df = pd.read_excel(filepath, header=None, dtype=str, keep_default_na=False)
             for i, row in df.iterrows():
-                if str(row[0]).strip() == 'Time Stamp' and str(row[3]).strip() == 'QR':
+                row_vals = [str(v).strip() for v in row.values]
+                is_new_hdr = ('ProductSKU' in row_vals and 'CouponCode' in row_vals)
+                is_old_hdr = (len(row_vals) > 3 and row_vals[0] == 'Time Stamp' and row_vals[3] == 'QR')
+                if is_new_hdr or is_old_hdr:
                     sub_df = df.iloc[i+1:].copy()
-                    sub_df.columns = df.iloc[i].values
+                    sub_df.columns = row_vals
+                    fallback_ts = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
                     for _, r in sub_df.iterrows():
-                        ts = str(r.get('Time Stamp', '')).strip()
-                        qr = str(r.get('QR', '')).strip()
+                        qr = str(r.get('CouponCode', r.get('QR', ''))).strip()
+                        raw_ts = str(r.get('Tanggal Packing', r.get('Time Stamp', ''))).strip()
+                        ts_iso = self._to_iso_ts(raw_ts) if raw_ts else fallback_ts
                         st = str(r.get('Status', '')).strip()
-                        if qr and qr != 'nan' and not qr.startswith('QR Selesai') and ts and ts != 'nan':
+                        if qr and qr != 'nan' and not qr.startswith('QR Selesai'):
                             coupons.append({
                                 'Coupon': qr,
-                                'Timestamp': ts,
+                                'Timestamp': ts_iso,
                                 'Status': st,
                                 'Source_File': source_name,
                                 'Report_File': report_rel
                             })
+                    break
         except Exception as e:
             print(f"Error parsing {filepath}: {e}")
         return coupons
@@ -1144,15 +1374,14 @@ class DataManager:
 
         new_entries = []
         for r in history_records:
-            qr = str(r.get('QR', '')).strip()
-            if not qr or qr == 'nan':
-                qr = str(r.get('Coupon', '') or r.get('Coupon QR', '')).strip()
-            ts = str(r.get('Time Stamp', '') or r.get('Timestamp', '')).strip()
+            qr = str(r.get('CouponCode', '') or r.get('QR', '') or r.get('Coupon', '') or r.get('Coupon QR', '')).strip()
+            raw_ts = str(r.get('Tanggal Packing', '') or r.get('Time Stamp', '') or r.get('Timestamp', '')).strip()
+            ts_iso = self._to_iso_ts(raw_ts) if raw_ts else datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             st = str(r.get('Status', '')).strip()
             if qr and qr != 'nan' and not qr.startswith('QR Selesai'):
                 new_entries.append({
                     'Coupon': qr,
-                    'Timestamp': ts if ts else datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                    'Timestamp': ts_iso,
                     'Status': st,
                     'Source_File': current_filename,
                     'Report_File': report_relative_path
