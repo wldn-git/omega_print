@@ -1700,7 +1700,7 @@ class OmegaBatchApp:
         self.lbl_flt_status = tk.Label(f_filter, text=tr("lbl_filter_status"), font=("Segoe UI", 8, "bold"), fg="#334155", bg="#ffffff")
         self.lbl_flt_status.pack(side=tk.LEFT, padx=(0, 4))
         all_txt = "ALL" if i18n.get_lang() == "en" else "SEMUA"
-        self.cb_upload_filter_status = ttk.Combobox(f_filter, values=[all_txt, "READY", "OK", "NG", "UNUSED"], state="readonly", width=10)
+        self.cb_upload_filter_status = ttk.Combobox(f_filter, values=[all_txt, "READY", "PASS", "FAIL", "UNUSED"], state="readonly", width=10)
         self.cb_upload_filter_status.set(all_txt)
         self.cb_upload_filter_status.pack(side=tk.LEFT, padx=(0, 10))
         self.cb_upload_filter_status.bind("<<ComboboxSelected>>", self.on_upload_filter_changed)
@@ -1807,10 +1807,12 @@ class OmegaBatchApp:
                 if st == "READY":
                     ready_cnt += 1
                     tag = ('ready',)
-                elif st == "OK":
+                elif st in ("PASS", "OK"):
+                    st = "PASS"
                     ok_cnt += 1
                     tag = ('ok',)
-                elif st == "NG":
+                elif st in ("FAIL", "NG", "REMOVED"):
+                    st = "FAIL" if st == "NG" else st
                     ng_cnt += 1
                     tag = ('ng',)
                 elif st == "UNUSED":
@@ -2045,11 +2047,15 @@ class OmegaBatchApp:
                 h_st = str(r.get("History_Status", r.get("Status", "-"))).strip().upper()
                 if not h_st or h_st == "NAN":
                     h_st = "-"
+                elif h_st == "OK":
+                    h_st = "PASS"
+                elif h_st == "NG":
+                    h_st = "FAIL"
 
                 tag = ""
-                if h_st == "OK":
+                if h_st == "PASS":
                     tag = "hist_ok"
-                elif h_st == "NG":
+                elif h_st in ("FAIL", "REMOVED"):
                     tag = "hist_ng"
                 elif h_st == "UNUSED":
                     tag = "hist_unused"
@@ -2383,20 +2389,25 @@ class OmegaBatchApp:
                 pass
 
     def set_table_filter(self, filter_mode: str):
-        """Menyaring tampilan kupon pada tabel Print QR (SEMUA / OK / NG) sesuai UX Bab 4.3"""
-        self.active_table_filter = filter_mode
+        """Menyaring tampilan kupon pada tabel Print QR (SEMUA / PASS / FAIL) sesuai UX Bab 4.3"""
+        norm_mode = str(filter_mode).strip().upper()
+        if norm_mode == "OK":
+            norm_mode = "PASS"
+        elif norm_mode == "NG":
+            norm_mode = "FAIL"
+        self.active_table_filter = norm_mode
         if hasattr(self, 'btn_filter_all'):
-            if filter_mode == "SEMUA":
+            if norm_mode == "SEMUA":
                 self.btn_filter_all.config(bg="#2563eb", fg="#ffffff")
             else:
                 self.btn_filter_all.config(bg="#f1f5f9", fg="#334155")
         if hasattr(self, 'btn_filter_ok'):
-            if filter_mode == "OK":
+            if norm_mode == "PASS":
                 self.btn_filter_ok.config(bg="#16a34a", fg="#ffffff")
             else:
                 self.btn_filter_ok.config(bg="#f1f5f9", fg="#166534")
         if hasattr(self, 'btn_filter_ng'):
-            if filter_mode == "NG":
+            if norm_mode == "FAIL":
                 self.btn_filter_ng.config(bg="#dc2626", fg="#ffffff")
             else:
                 self.btn_filter_ng.config(bg="#f1f5f9", fg="#991b1b")
@@ -2407,20 +2418,29 @@ class OmegaBatchApp:
         """Menerapkan filter tabel Print QR tanpa mengubah data master queue"""
         if not hasattr(self, 'tree'):
             return
-        filter_mode = getattr(self, 'active_table_filter', "SEMUA")
+        filter_mode = str(getattr(self, 'active_table_filter', "SEMUA")).strip().upper()
+        if filter_mode == "OK":
+            filter_mode = "PASS"
+        elif filter_mode == "NG":
+            filter_mode = "FAIL"
 
         # Jika sudah ada riwayat cetak batch aktif (mode streamlined TERAKHIR)
         if getattr(self, 'history_records', None):
             for item in self.tree.get_children():
                 self.tree.delete(item)
             for r in reversed(self.history_records):
-                st = str(r.get("Status", "OK")).upper()
-                if filter_mode == "OK" and st != "OK":
+                st = str(r.get("Status", "PASS")).strip().upper()
+                is_pass = st in ("PASS", "OK")
+                is_fail = st in ("FAIL", "NG", "REMOVED")
+                if filter_mode == "PASS" and not is_pass:
                     continue
-                if filter_mode == "NG" and st != "NG":
+                if filter_mode == "FAIL" and not is_fail:
                     continue
-                tag = ('ok',) if st == "OK" else ('ng',)
-                st_txt = tr("st_qc_ok") if st == "OK" else tr("st_qc_ng")
+                tag = ('ok',) if is_pass else ('ng',)
+                if st == "REMOVED":
+                    st_txt = tr("st_removed_manual")
+                else:
+                    st_txt = tr("st_qc_ok") if is_pass else tr("st_qc_ng")
                 self.tree.insert(
                     "", tk.END,
                     values=(r.get("No"), r.get("SKU"), r.get("QR"), r.get("Matl Code"), st_txt, r.get("Scanner 1", ""), r.get("Scanner 2", "")),
@@ -2438,9 +2458,11 @@ class OmegaBatchApp:
         idx_display = 1
         for row in items:
             st = str(row.get("Status", "READY")).strip().upper()
-            if filter_mode == "OK" and st != "OK":
+            is_pass = st in ("PASS", "OK")
+            is_fail = st in ("FAIL", "NG", "REMOVED")
+            if filter_mode == "PASS" and not is_pass:
                 continue
-            if filter_mode == "NG" and st != "NG":
+            if filter_mode == "FAIL" and not is_fail:
                 continue
 
             sku_val = str(row.get("SKU", "-"))
@@ -2449,12 +2471,12 @@ class OmegaBatchApp:
             r1_val = str(row.get("Reader1", ""))
             r2_val = str(row.get("Reader2", ""))
 
-            if st == "OK":
+            if is_pass:
                 tag = ('ok',)
                 st_key = "st_qc_ok"
-            elif st == "NG":
+            elif is_fail:
                 tag = ('ng',)
-                st_key = "st_qc_ng"
+                st_key = "st_removed_manual" if st == "REMOVED" else "st_qc_ng"
             elif st == "UNUSED":
                 tag = ('unused',)
                 st_key = "st_unused"
@@ -2624,14 +2646,14 @@ class OmegaBatchApp:
         self.btn_filter_ok = tk.Button(
             f_pills, text=tr("btn_filter_ok"), font=("Segoe UI", 8, "bold"),
             bg="#f1f5f9", fg="#166534", relief="flat", bd=0, padx=8, pady=3, cursor="hand2",
-            command=lambda: self.set_table_filter("OK")
+            command=lambda: self.set_table_filter("PASS")
         )
         self.btn_filter_ok.pack(side=tk.LEFT, padx=(0, 2))
 
         self.btn_filter_ng = tk.Button(
             f_pills, text=tr("btn_filter_ng"), font=("Segoe UI", 8, "bold"),
             bg="#f1f5f9", fg="#991b1b", relief="flat", bd=0, padx=8, pady=3, cursor="hand2",
-            command=lambda: self.set_table_filter("NG")
+            command=lambda: self.set_table_filter("FAIL")
         )
         self.btn_filter_ng.pack(side=tk.LEFT, padx=(0, 2))
 
@@ -3157,8 +3179,8 @@ class OmegaBatchApp:
             pass
 
     def trigger_ng_capture_update(self, box_no, box_sku, box_qr, box_mat, s1_str, s2_str):
-        """Memperbarui card Last NG Capture secara thread-safe saat kardus dinilai NG"""
-        keyence_errors = ["ERROR", "-ERROR-", "NG", "NOREAD", "NO-READ"]
+        """Memperbarui card Last FAIL Capture secara thread-safe saat kardus dinilai FAIL"""
+        keyence_errors = ["ERROR", "-ERROR-", "NG", "FAIL", "NOREAD", "NO-READ"]
         side = "Side A"
         reason = "MISMATCH"
 
@@ -3925,8 +3947,8 @@ class OmegaBatchApp:
             for idx, (_, row) in enumerate(df.iterrows()):
                 raw_tot = row.get("Total_Data", 0)
                 raw_tp  = row.get("Total_Print", 0)
-                raw_tok = row.get("Total_OK", None)
-                raw_tng = row.get("Total_NG", 0)
+                raw_tok = row.get("Total_PASS", row.get("Total_OK", None))
+                raw_tng = row.get("Total_FAIL", row.get("Total_NG", 0))
                 raw_un  = row.get("Total_Unused", None)
                 
                 try:
@@ -4637,7 +4659,7 @@ class OmegaBatchApp:
             if self.check_is_auto_judge_sim():
                 self.log_msg("[SIMULASI] Mode Simulasi Aktif dengan Auto-Scan QC Otomatis.")
             else:
-                self.log_msg("[SIMULASI] Mode Simulasi Aktif (Auto-Scan QC Tidak Dicentang). Silakan gunakan tombol 'JUDGE OK' atau 'JUDGE NG' untuk memproses kardus, atau centang 'Auto-Scan QC'.")
+                self.log_msg("[SIMULASI] Mode Simulasi Aktif (Auto-Scan QC Tidak Dicentang). Silakan gunakan tombol 'JUDGE PASS' atau 'JUDGE FAIL' untuk memproses kardus, atau centang 'Auto-Scan QC'.")
         
         # Jalankan loop cetak di Background Thread agar GUI tetap mulus dan responsif
         threading.Thread(target=self._worker_batch_print, args=(list(items_to_print),), daemon=True).start()
@@ -5485,7 +5507,7 @@ class OmegaBatchApp:
         present_side = "Sisi A (Scanner 1)" if s1 is not None else "Sisi B (Scanner 2)"
         present_val = s1 if s1 is not None else s2
         
-        self.log_msg(f"[DUAL-SCAN TIMEOUT] {missing_side} tidak merespons! (Hanya {present_side} terdeteksi: '{present_val}'). Box dinilai NG.")
+        self.log_msg(f"[DUAL-SCAN TIMEOUT] {missing_side} tidak merespons! (Hanya {present_side} terdeteksi: '{present_val}'). Box dinilai FAIL.")
 
         s1_val = s1 if s1 is not None else "(Timeout / No Read)"
         s2_val = s2 if s2 is not None else "(Timeout / No Read)"
@@ -5524,7 +5546,7 @@ class OmegaBatchApp:
             # Proteksi Overrun: Jika sisi ini SUDAH memiliki data yang belum berpasangan,
             # berarti kardus sebelumnya terlewat oleh sisi pasangannya, dan kardus baru sudah tiba di sisi ini!
             if self.current_box_scans[side_key] is not None:
-                self.log_msg(f"[DUAL-SCAN OVERRUN] {side_name} menerima kardus baru sebelum {other_name} merespons kardus sebelumnya. Menyelesaikan kardus sebelumnya sebagai NG.")
+                self.log_msg(f"[DUAL-SCAN OVERRUN] {side_name} menerima kardus baru sebelum {other_name} merespons kardus sebelumnya. Menyelesaikan kardus sebelumnya sebagai FAIL.")
                 self._cancel_dual_scan_timer()
                 prev_val = self.current_box_scans[side_key]
                 self.current_box_scans = {"side1": None, "side2": None}
@@ -5551,7 +5573,7 @@ class OmegaBatchApp:
                 self.current_box_scans = {"side1": None, "side2": None} # reset buffer untuk box berikutnya
                 
                 # Standar Keyence Error Strings
-                keyence_errors = ["ERROR", "-ERROR-", "NG", "NOREAD", "NO-READ"]
+                keyence_errors = ["ERROR", "-ERROR-", "NG", "FAIL", "NOREAD", "NO-READ"]
                 is_s1_err = (s1.upper() in keyence_errors)
                 is_s2_err = (s2.upper() in keyence_errors)
                 
@@ -5585,7 +5607,7 @@ class OmegaBatchApp:
             expected_qr = row_data['qr'].strip() if row_data else str(self.tree.item(item_id)['values'][2]).strip()
             val_scanned = scanned_text
             self.current_box_scans = {"side1": None, "side2": None}
-            keyence_errors = ["ERROR", "-ERROR-", "NG", "NOREAD", "NO-READ"]
+            keyence_errors = ["ERROR", "-ERROR-", "NG", "FAIL", "NOREAD", "NO-READ"]
             is_err = (val_scanned.upper() in keyence_errors)
             is_ok = (not is_err) and (val_scanned == expected_qr)
             if scanner_id == 1:
@@ -5615,14 +5637,14 @@ class OmegaBatchApp:
             box_qr  = str(val[2])
             box_mat = str(val[3])
         
-        s1_str = str(side1_val) if side1_val is not None else ("OK" if is_ok else "NG")
-        s2_str = str(side2_val) if side2_val is not None else ("OK" if is_ok else "NG")
+        s1_str = str(side1_val) if side1_val is not None else ("PASS" if is_ok else "FAIL")
+        s2_str = str(side2_val) if side2_val is not None else ("PASS" if is_ok else "FAIL")
         
         self.history_records.append({
             "Cycle": self.print_cycle,
             "Time Stamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "No": box_no, "SKU": box_sku, "QR": box_qr, "Matl Code": box_mat,
-            "Status": "OK" if is_ok else "NG",
+            "Status": "PASS" if is_ok else "FAIL",
             "Scanner 1": s1_str,
             "Scanner 2": s2_str
         })
@@ -5641,9 +5663,9 @@ class OmegaBatchApp:
             if not self.check_is_simulation():
                 threading.Thread(target=self.ng_image_manager.cleanup_incoming_ftp_images, daemon=True).start() 
             if side1_val is not None or side2_val is not None:
-                self.log_msg(f"[OK] No.{box_no} (S1: {s1_str} | S2: {s2_str})")
+                self.log_msg(f"[PASS] No.{box_no} (S1: {s1_str} | S2: {s2_str})")
             else:
-                self.log_msg(f"[OK] No.{box_no}")
+                self.log_msg(f"[PASS] No.{box_no}")
             st_ok_txt = tr("st_qc_ok")
             if item_id in self.tree.get_children():
                 self.tree.item(item_id, tags=('ok',))
@@ -5662,9 +5684,9 @@ class OmegaBatchApp:
             self.count_ng += 1 
             self.consecutive_ng_count += 1
             if side1_val is not None or side2_val is not None:
-                self.log_msg(f"[NG] No.{box_no} (S1: {s1_str} | S2: {s2_str})")
+                self.log_msg(f"[FAIL] No.{box_no} (S1: {s1_str} | S2: {s2_str})")
             else:
-                self.log_msg(f"[NG] No.{box_no}")
+                self.log_msg(f"[FAIL] No.{box_no}")
             st_ng_txt = tr("st_qc_ng")
             if item_id in self.tree.get_children():
                 self.tree.item(item_id, tags=('ng',))
@@ -5743,7 +5765,7 @@ class OmegaBatchApp:
 
         # Rekam ke mapping checkpoint & simpan ke disk secara incremental (Solusi 5)
         self.checkpoint_judged_map[str(box_no)] = {
-            "status": "OK" if is_ok else "NG",
+            "status": "PASS" if is_ok else "FAIL",
             "s1": s1_str,
             "s2": s2_str,
             "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -5758,7 +5780,7 @@ class OmegaBatchApp:
                 "sku": box_sku,
                 "qr": box_qr,
                 "matl_code": box_mat,
-                "status": "OK" if is_ok else "NG",
+                "status": "PASS" if is_ok else "FAIL",
                 "scanner1": s1_str,
                 "scanner2": s2_str,
                 "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -5920,13 +5942,13 @@ class OmegaBatchApp:
             return
         self.cascade_warning_active = True
         self.set_system_status("ALARM")
-        self.log_msg(f"[ALARM DESINKRONISASI] Terdeteksi {self.consecutive_ng_count}x NG berturut-turut! Mengirim sinyal Fault (DO 1) ke PLC...")
+        self.log_msg(f"[ALARM DESINKRONISASI] Terdeteksi {self.consecutive_ng_count}x FAIL berturut-turut! Mengirim sinyal Fault (DO 1) ke PLC...")
         
         # Visual feedback LED DO 1 (Fault Signal) di GUI
         if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
             self.do_leds[1].config(bg="#dc2626")
 
-        # Set status jeda/pause otomatis saat 3x NG beruntun agar tombol GUI menjadi 'Resume'
+        # Set status jeda/pause otomatis saat 3x FAIL beruntun agar tombol GUI menjadi 'Resume'
         if getattr(self, 'is_printing', False):
             self.pause_requested = True
             self._sync_pause_button_ui()
@@ -5938,7 +5960,7 @@ class OmegaBatchApp:
             try:
                 ans = messagebox.askyesno(
                     "Peringatan: Potensi Desinkronisasi Antrean",
-                    f"Terdeteksi {self.consecutive_ng_count}x status NG berturut-turut pada scanner!\n\n"
+                    f"Terdeteksi {self.consecutive_ng_count}x status FAIL berturut-turut pada scanner!\n\n"
                     "Kemungkinan penyebab:\n"
                     "1. Ada kardus fisik yang terjatuh atau diangkat operator sebelum scanner.\n"
                     "2. Antrean data software bergeser (Queue Desync).\n\n"
@@ -5946,16 +5968,16 @@ class OmegaBatchApp:
                     "(Pilih 'No' jika Anda ingin memeriksa barcode fisik terlebih dahulu)",
                     parent=self.root
                 )
-                action_name = "Koreksi Antrean (-1) 3x NG" if ans else "Abaikan Alarm 3x NG"
+                action_name = "Koreksi Antrean (-1) 3x FAIL" if ans else "Abaikan Alarm 3x FAIL"
                 while not self.require_admin_authorization(action_name, parent=self.root):
                     ans = messagebox.askyesno(
                         "Peringatan: Potensi Desinkronisasi Antrean",
-                        f"Otorisasi Supervisor/Admin diperlukan untuk menyelesaikan alarm 3x NG!\n\n"
-                        f"Terdeteksi {self.consecutive_ng_count}x status NG berturut-turut pada scanner.\n\n"
+                        f"Otorisasi Supervisor/Admin diperlukan untuk menyelesaikan alarm 3x FAIL!\n\n"
+                        f"Terdeteksi {self.consecutive_ng_count}x status FAIL berturut-turut pada scanner.\n\n"
                         "Apakah Anda ingin mengeluarkan 1 data terdepan (Koreksi Antrean -1)?",
                         parent=self.root
                     )
-                    action_name = "Koreksi Antrean (-1) 3x NG" if ans else "Abaikan Alarm 3x NG"
+                    action_name = "Koreksi Antrean (-1) 3x FAIL" if ans else "Abaikan Alarm 3x FAIL"
 
                 if ans:
                     self.manual_resync_queue(skip_confirm=True)
@@ -6230,9 +6252,12 @@ class OmegaBatchApp:
                             "batch_end_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                             "total_target": target_total,
                             "total_judged": getattr(self, 'current_judgments', self.count_ok + self.count_ng),
+                            "total_pass": self.count_ok,
+                            "total_fail": self.count_ng,
                             "total_ok": self.count_ok,
                             "total_ng": self.count_ng,
                             "total_unused": total_unused,
+                            "fail_rate_pct": round((self.count_ng / max(1, (self.count_ok + self.count_ng))) * 100, 2),
                             "ng_rate_pct": round((self.count_ng / max(1, (self.count_ok + self.count_ng))) * 100, 2),
                             "operator": self.current_user.get("username", "Admin") if hasattr(self, 'current_user') and self.current_user else "Admin",
                             "records_count": len(records)
@@ -6332,16 +6357,16 @@ class OmegaBatchApp:
         tk.Label(c_tot, text="TOTAL", font=("Segoe UI", 8, "bold"), fg="#64748b", bg="#f8fafc").pack()
         tk.Label(c_tot, text=str(total), font=("Segoe UI", 16, "bold"), fg="#1e293b", bg="#f8fafc").pack()
 
-        # OK Card
+        # PASS Card
         c_ok = tk.Frame(f_kpi, bg="#f0fdf4", relief="flat", highlightthickness=1, highlightbackground="#86efac", padx=8, pady=6)
         c_ok.pack(side=tk.LEFT, expand=True, fill=tk.BOTH, padx=(2, 4))
-        tk.Label(c_ok, text="OK", font=("Segoe UI", 8, "bold"), fg="#15803d", bg="#f0fdf4").pack()
+        tk.Label(c_ok, text="PASS", font=("Segoe UI", 8, "bold"), fg="#15803d", bg="#f0fdf4").pack()
         tk.Label(c_ok, text=str(ok), font=("Segoe UI", 16, "bold"), fg="#16a34a", bg="#f0fdf4").pack()
 
-        # NG Card
+        # FAIL Card
         c_ng = tk.Frame(f_kpi, bg="#fef2f2", relief="flat", highlightthickness=1, highlightbackground="#fca5a5", padx=8, pady=6)
         c_ng.pack(side=tk.LEFT, expand=True, fill=tk.BOTH, padx=(2, 4))
-        tk.Label(c_ng, text="NG", font=("Segoe UI", 8, "bold"), fg="#b91c1c", bg="#fef2f2").pack()
+        tk.Label(c_ng, text="FAIL", font=("Segoe UI", 8, "bold"), fg="#b91c1c", bg="#fef2f2").pack()
         tk.Label(c_ng, text=str(ng), font=("Segoe UI", 16, "bold"), fg="#dc2626", bg="#fef2f2").pack()
 
         # UNUSED Card
@@ -6436,7 +6461,7 @@ class OmegaBatchApp:
             self.log_msg(f"-> [AUTO-STOP RECOVERY] Terdeteksi sesi produksi terhenti mendadak (PO: {session.get('po')}, Batch: {session.get('batch')}). Mengeksekusi Auto-Stop...")
             res = self.data_manager.recover_interrupted_session(session)
             if res.get("success"):
-                self.log_msg(f"-> [AUTO-STOP RECOVERY] Sesi berhasil ditutup otomatis. OK: {res.get('total_ok')}, NG: {res.get('total_ng')}, UNUSED: {res.get('total_unused')}. Laporan tersimpan di: {res.get('report_path')}")
+                self.log_msg(f"-> [AUTO-STOP RECOVERY] Sesi berhasil ditutup otomatis. PASS: {res.get('total_pass', res.get('total_ok'))}, FAIL: {res.get('total_fail', res.get('total_ng'))}, UNUSED: {res.get('total_unused')}. Laporan tersimpan di: {res.get('report_path')}")
                 if hasattr(self, 'load_history_table'):
                     self.load_history_table()
                 if hasattr(self, 'refresh_upload_table'):
@@ -6510,16 +6535,16 @@ class OmegaBatchApp:
         f_cards = tk.Frame(f_body, bg="#ffffff")
         f_cards.pack(fill=tk.X, pady=(0, 10))
 
-        # Card OK
+        # Card PASS
         c_ok = tk.Frame(f_cards, bg="#f0fdf4", padx=12, pady=8, highlightthickness=1, highlightbackground="#bbf7d0")
         c_ok.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 6))
-        tk.Label(c_ok, text="TOTAL OK", font=("Segoe UI", 8, "bold"), fg="#166534", bg="#f0fdf4").pack()
+        tk.Label(c_ok, text="TOTAL PASS", font=("Segoe UI", 8, "bold"), fg="#166534", bg="#f0fdf4").pack()
         tk.Label(c_ok, text=str(ok), font=("Segoe UI", 18, "bold"), fg="#16a34a", bg="#f0fdf4").pack()
 
-        # Card NG
+        # Card FAIL
         c_ng = tk.Frame(f_cards, bg="#fef2f2", padx=12, pady=8, highlightthickness=1, highlightbackground="#fecaca")
         c_ng.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=3)
-        tk.Label(c_ng, text="TOTAL NG", font=("Segoe UI", 8, "bold"), fg="#991b1b", bg="#fef2f2").pack()
+        tk.Label(c_ng, text="TOTAL FAIL", font=("Segoe UI", 8, "bold"), fg="#991b1b", bg="#fef2f2").pack()
         tk.Label(c_ng, text=str(ng), font=("Segoe UI", 18, "bold"), fg="#dc2626", bg="#fef2f2").pack()
 
         # Card UNUSED
@@ -6668,13 +6693,13 @@ class OmegaBatchApp:
             delay_ms = 0
 
         if delay_ms > 0:
-            self.log_msg(f"-> Kardus No.{box_no} (NG): Terdaftar. Menghitung tunda dorong {delay_ms} ms...")
+            self.log_msg(f"-> Kardus No.{box_no} (FAIL): Terdaftar. Menghitung tunda dorong {delay_ms} ms...")
             try:
                 self.root.after(delay_ms, self._execute_rejection_pusher)
             except Exception:
                 self._execute_rejection_pusher()
         else:
-            self.log_msg(f"-> Kardus No.{box_no} (NG): Memicu sinyal pusher DO 0 seketika setelah judgement.")
+            self.log_msg(f"-> Kardus No.{box_no} (FAIL): Memicu sinyal pusher DO 0 seketika setelah judgement.")
             self._execute_rejection_pusher()
 
     def trigger_rejector(self):
@@ -6726,11 +6751,11 @@ class OmegaBatchApp:
             self.log_msg(f"ERROR saat memicu rejector: {e}")
 
     def manual_test_rejector(self):
-        """Tombol uji coba manual NG Signal (DO 0) langsung ke Modbus"""
+        """Tombol uji coba manual FAIL Signal (DO 0) langsung ke Modbus"""
         mode = self.modbus_mode.get()
         slave = self.slave_id.get()
         is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
-        self.log_msg(f"-> [TEST MANUAL] Menguji pulsa Coil Modbus (DO 0 NG Signal) ke mode {mode}{' Server' if is_server else ''}...")
+        self.log_msg(f"-> [TEST MANUAL] Menguji pulsa Coil Modbus (DO 0 FAIL Signal) ke mode {mode}{' Server' if is_server else ''}...")
 
         # Visual feedback langsung di GUI LED (DO 0 saja)
         if hasattr(self, 'do_leds') and len(self.do_leds) >= 1:
@@ -6744,11 +6769,11 @@ class OmegaBatchApp:
             if is_server:
                 self.modbus.server_pulse_do(address=0, duration=0.6)
                 success = True
-                msg = f"Pulsa Coil 0 (NG Signal) diset aktif di Server lokal port {self.modbus_port.get()}!"
+                msg = f"Pulsa Coil 0 (FAIL Signal) diset aktif di Server lokal port {self.modbus_port.get()}!"
             elif mode == "TCP":
                 ip = self.modbus_ip.get()
                 port = self.modbus_port.get()
-                # Test tulis Coil 0 (NG Signal)
+                # Test tulis Coil 0 (FAIL Signal)
                 ok0, msg0 = self.modbus.write_coil_tcp(ip, port, address=0, value=True, slave_id=slave)
                 
                 # Kembalikan ke OFF setelah jeda sebentar
@@ -6758,7 +6783,7 @@ class OmegaBatchApp:
                 threading.Thread(target=_turn_off, daemon=True).start()
                 
                 success = ok0
-                msg = msg0 if not ok0 else "Pulsa Coil 0 (NG Signal) berhasil dikirim!"
+                msg = msg0 if not ok0 else "Pulsa Coil 0 (FAIL Signal) berhasil dikirim!"
             else:
                 com = self.modbus_com.get()
                 baud = self.modbus_baud.get()
@@ -6778,14 +6803,14 @@ class OmegaBatchApp:
             if success:
                 self.log_msg(f"[OK] Uji Modbus DO Berhasil: {msg}")
                 messagebox.showinfo(
-                    "Test NG Signal Berhasil",
+                    "Test FAIL Signal Berhasil",
                     f"{msg}\n\n"
                     "[CATATAN PENTING MODBUS]:\n"
-                    "Status Coil 0 (NG Signal) telah aktif dan siap dibaca oleh PLC via TCPMDR."
+                    "Status Coil 0 (FAIL Signal) telah aktif dan siap dibaca oleh PLC via TCPMDR."
                 )
             else:
                 self.log_msg(f"[GAGAL] Uji Modbus DO Gagal: {msg}")
-                messagebox.showerror("Test NG Signal Gagal", f"Gagal mengirim sinyal ke Modbus:\n{msg}")
+                messagebox.showerror("Test FAIL Signal Gagal", f"Gagal mengirim sinyal ke Modbus:\n{msg}")
 
         except Exception as e:
             self.log_msg(f"[GAGAL] Kesalahan Uji Rejector: {e}")
@@ -7417,7 +7442,7 @@ class OmegaBatchApp:
                     s1 = self.current_box_scans.get("side1")
                     s2 = self.current_box_scans.get("side2")
                     if s1 is None and s2 is None:
-                        self.log_msg("[SCANNER WATCHDOG] Kardus terdeteksi lewat tapi kedua scanner TIDAK membaca barcode (No Read). Menilai NG otomatis.")
+                        self.log_msg("[SCANNER WATCHDOG] Kardus terdeteksi lewat tapi kedua scanner TIDAK membaca barcode (No Read). Menilai FAIL otomatis.")
                         try:
                             self.root.after(0, lambda: self.simulate_judge(is_ok=False, side1_val="(No Read)", side2_val="(No Read)"))
                         except Exception as ex_w:
@@ -7590,6 +7615,8 @@ class OmegaBatchApp:
                     "total_target": target_total,
                     "judged": judged,
                     "sisa": sisa_box,
+                    "count_pass": getattr(self, 'count_ok', 0),
+                    "count_fail": getattr(self, 'count_ng', 0),
                     "count_ok": getattr(self, 'count_ok', 0),
                     "count_ng": getattr(self, 'count_ng', 0),
                     "progress_percent": pct,
@@ -8252,7 +8279,7 @@ class OmegaBatchApp:
             all_txt = "ALL" if i18n.get_lang() == "en" else "SEMUA"
             if hasattr(self, 'cb_upload_filter_status'):
                 cur_st = self.cb_upload_filter_status.get()
-                self.cb_upload_filter_status['values'] = [all_txt, "READY", "OK", "NG", "UNUSED"]
+                self.cb_upload_filter_status['values'] = [all_txt, "READY", "PASS", "FAIL", "UNUSED"]
                 if cur_st in ("SEMUA", "ALL"):
                     self.cb_upload_filter_status.set(all_txt)
             self.populate_upload_filter_combos()
@@ -8598,15 +8625,15 @@ class OmegaBatchApp:
     def run_manual_log_cleanup(self):
         """Menjalankan pembersihan berkas catatan log tua secara manual"""
         days = self.data_manager.get_history_retention_days()
-        if not messagebox.askyesno("Konfirmasi Pembersihan Log", f"Sistem akan memeriksa dan menghapus file log teks lama (> {days} hari) serta gambar tangkapan NG lama (> 60 hari).\nLanjutkan pembersihan?", parent=self.root):
+        if not messagebox.askyesno("Konfirmasi Pembersihan Log", f"Sistem akan memeriksa dan menghapus file log teks lama (> {days} hari) serta gambar tangkapan FAIL lama (> 60 hari).\nLanjutkan pembersihan?", parent=self.root):
             return
         try:
             self.data_manager.cleanup_old_logs(days=days)
             del_imgs = 0
             if hasattr(self, 'ng_image_manager') and self.ng_image_manager:
                 del_imgs = self.ng_image_manager.cleanup_old_captures(max_age_days=60)
-            messagebox.showinfo("Pembersihan Selesai", f"Pembersihan catatan log lama (> {days} hari) dan {del_imgs} file arsip NG lama (> 60 hari) telah selesai dilaksanakan.", parent=self.root)
-            self.log_msg(f"[MASTER] Pembersihan berkas log lama (> {days} hari) & arsip gambar NG (> 60 hari, {del_imgs} file) selesai dijalankan.")
+            messagebox.showinfo("Pembersihan Selesai", f"Pembersihan catatan log lama (> {days} hari) dan {del_imgs} file arsip FAIL lama (> 60 hari) telah selesai dilaksanakan.", parent=self.root)
+            self.log_msg(f"[MASTER] Pembersihan berkas log lama (> {days} hari) & arsip gambar FAIL (> 60 hari, {del_imgs} file) selesai dijalankan.")
         except Exception as e:
             messagebox.showerror("Kesalahan", f"Terjadi kesalahan saat pembersihan log: {e}", parent=self.root)
 

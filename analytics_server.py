@@ -21,6 +21,42 @@ class AnalyticsServer:
         self.app = Flask(__name__)
         self.setup_routes()
 
+    @staticmethod
+    def _normalize_history_df(df):
+        """Normalisasi kolom Total_OK/Total_NG lama menjadi Total_PASS/Total_FAIL agar kompatibel penuh."""
+        if df is None or df.empty:
+            return df
+        df = df.copy()
+        tot_p = pd.to_numeric(df.get("Total_Print", 0), errors="coerce").fillna(0)
+        tot_d = pd.to_numeric(df.get("Total_Data", 0), errors="coerce").fillna(0)
+
+        s_fail = pd.to_numeric(df["Total_FAIL"], errors="coerce") if "Total_FAIL" in df.columns else pd.Series([float("nan")] * len(df), index=df.index)
+        if "Total_NG" in df.columns:
+            s_fail = s_fail.fillna(pd.to_numeric(df["Total_NG"], errors="coerce"))
+        df["Total_FAIL"] = s_fail.fillna(0).astype(int)
+
+        s_pass = pd.to_numeric(df["Total_PASS"], errors="coerce") if "Total_PASS" in df.columns else pd.Series([float("nan")] * len(df), index=df.index)
+        if "Total_OK" in df.columns:
+            s_pass = s_pass.fillna(pd.to_numeric(df["Total_OK"], errors="coerce"))
+        fallback_pass = (tot_p - df["Total_FAIL"]).apply(lambda v: max(0, int(v)))
+        df["Total_PASS"] = s_pass.fillna(fallback_pass).astype(int)
+
+        if "Total_Unused" not in df.columns or df["Total_Unused"].isna().any():
+            s_un = pd.to_numeric(df["Total_Unused"], errors="coerce") if "Total_Unused" in df.columns else pd.Series([float("nan")] * len(df), index=df.index)
+            fallback_un = (tot_d - tot_p).apply(lambda v: max(0, int(v)))
+            df["Total_Unused"] = s_un.fillna(fallback_un).astype(int)
+
+        for legacy_col in ("Total_OK", "Total_NG", "NG_Level"):
+            if legacy_col in df.columns:
+                df = df.drop(columns=[legacy_col])
+
+        preferred = [
+            "Waktu_Mulai", "Waktu_Selesai", "Durasi", "Source", "PO", "Batch",
+            "Total_Data", "Total_Print", "Total_PASS", "Total_FAIL", "Total_Unused", "Report_File"
+        ]
+        ordered = [c for c in preferred if c in df.columns] + [c for c in df.columns if c not in preferred]
+        return df[ordered]
+
     def setup_routes(self):
         @self.app.route('/')
         def home():
@@ -38,6 +74,7 @@ class AnalyticsServer:
                 df = pd.read_csv(self.history_log_file)
                 if df.empty:
                     return jsonify([])
+                df = self._normalize_history_df(df)
                 df = df.fillna("")
                 return jsonify(df.to_dict(orient='records'))
             except Exception as e:
@@ -52,7 +89,7 @@ class AnalyticsServer:
                 end_date = request.args.get('end_date')
 
                 if not os.path.exists(self.history_log_file):
-                    csv_content = "Waktu_Mulai,Waktu_Selesai,Durasi,Source,PO,Batch,Total_Data,Total_Print,Total_OK,Total_NG,Total_Unused,Report_File\n"
+                    csv_content = "Waktu_Mulai,Waktu_Selesai,Durasi,Source,PO,Batch,Total_Data,Total_Print,Total_PASS,Total_FAIL,Total_Unused,Report_File\n"
                     return Response(
                         csv_content,
                         mimetype="text/csv; charset=utf-8",
@@ -60,6 +97,7 @@ class AnalyticsServer:
                     )
 
                 df = pd.read_csv(self.history_log_file)
+                df = self._normalize_history_df(df)
                 if not df.empty and 'Waktu_Selesai' in df.columns:
                     if days and days > 0:
                         cutoff_str = (pd.Timestamp.now() - pd.Timedelta(days=days)).strftime("%Y-%m-%d")
@@ -1101,15 +1139,15 @@ class AnalyticsServer:
                         </div>
                     </div>
 
-                    <!-- TOTAL LOLOS & TOTAL AFKIR -->
+                    <!-- TOTAL PASS & TOTAL FAIL -->
                     <div class="hmi-box-clean">
                         <div class="ok-ng-grid">
                             <div class="counter-card counter-card-ok">
-                                <div class="counter-card-title" id="i18n_totOk">TOTAL LOLOS</div>
+                                <div class="counter-card-title" id="i18n_totOk">TOTAL PASS</div>
                                 <div class="counter-card-num" id="countOk">0</div>
                             </div>
                             <div class="counter-card counter-card-ng">
-                                <div class="counter-card-title" id="i18n_totNg">TOTAL AFKIR</div>
+                                <div class="counter-card-title" id="i18n_totNg">TOTAL FAIL</div>
                                 <div class="counter-card-num" id="countNg">0</div>
                             </div>
                         </div>
@@ -1150,7 +1188,7 @@ class AnalyticsServer:
                         <div id="total_volume" class="kpi-val" style="color: #0284c7;">-</div>
                     </div>
                     <div class="kpi-card">
-                        <div class="kpi-label" id="i18n_kpiNg">Rata-Rata Tingkat Afkir</div>
+                        <div class="kpi-label" id="i18n_kpiNg">Rata-Rata Tingkat FAIL</div>
                         <div id="avg_ng" class="kpi-val" style="color: #dc2626;">-</div>
                     </div>
                     <div class="kpi-card">
@@ -1193,8 +1231,8 @@ class AnalyticsServer:
                                     <th id="i18n_thSrc">File Sumber</th>
                                     <th id="i18n_thTot">Total Data</th>
                                     <th id="i18n_thPrt">Total Cetak</th>
-                                    <th id="i18n_thTotOk">Total OK</th>
-                                    <th id="i18n_thTotNg">Total NG</th>
+                                    <th id="i18n_thTotOk">Total PASS</th>
+                                    <th id="i18n_thTotNg">Total FAIL</th>
                                     <th id="i18n_thUnused">Unused</th>
                                 </tr>
                             </thead>
@@ -1258,8 +1296,8 @@ class AnalyticsServer:
                 gaugeSub: "KEMAJUAN",
                 boxDone: "Kardus Selesai",
                 lblRem: "Sisa:",
-                totOk: "TOTAL LOLOS",
-                totNg: "TOTAL AFKIR",
+                totOk: "TOTAL PASS",
+                totNg: "TOTAL FAIL",
                 convQueue: "Antrean Konveyor",
                 inTransitFmt: "Dalam Lintasan: {n} Kardus",
                 nodeHead: "Kepala Cetak",
@@ -1274,7 +1312,7 @@ class AnalyticsServer:
                 lblDateTo: "s/d",
                 btnApplyCustom: "Terapkan Filter",
                 kpiVol: "Total Volume Cetak",
-                kpiNg: "Rata-Rata Tingkat Afkir",
+                kpiNg: "Rata-Rata Tingkat FAIL",
                 kpiBatch: "Total Batch Selesai",
                 chartPieTitle: "Distribusi 5 Produk Teratas",
                 tblHeader: "Riwayat Batch Produksi Terkini",
@@ -1284,8 +1322,8 @@ class AnalyticsServer:
                 thSrc: "File Sumber",
                 thTot: "Total Data",
                 thPrt: "Total Cetak",
-                thTotNg: "Total NG",
-                thTotOk: "Total OK",
+                thTotNg: "Total FAIL",
+                thTotOk: "Total PASS",
                 thUnused: "Unused",
                 thReprint: "Unused",
                 footerNote: "PT Smartek Sistem Inovasi © 2026 | Sistem Percetakan Batch & Kontrol Mutu Omega MX v2.0 | Tampilan Ruang Manajemen",
@@ -1300,12 +1338,12 @@ class AnalyticsServer:
                 noData: "Tidak Ada Data",
                 volLabel: "Volume Cetak",
                 labelTotalData: "Total Data",
-                labelTotalOk: "Total OK",
-                labelTotalNg: "Total NG",
+                labelTotalOk: "Total PASS",
+                labelTotalNg: "Total FAIL",
                 labelTotalUnused: "Total Unused",
                 emptyHist: "Belum ada riwayat batch produksi tercatat.",
                 emptyRange: "Tidak ada riwayat batch produksi pada rentang tanggal ini.",
-                ngSuffix: "Afkir"
+                ngSuffix: "FAIL"
             },
             en: {
                 navTitle: "OMEGA MX PRODUCTION ANALYTICS",
@@ -1344,8 +1382,8 @@ class AnalyticsServer:
                 gaugeSub: "PROGRESS",
                 boxDone: "Boxes Completed",
                 lblRem: "Rem:",
-                totOk: "TOTAL PASSED (OK)",
-                totNg: "TOTAL REJECTED (NG)",
+                totOk: "TOTAL PASS",
+                totNg: "TOTAL FAIL",
                 convQueue: "Conveyor Queue",
                 inTransitFmt: "In Transit: {n} Boxes",
                 nodeHead: "Print Head",
@@ -1360,7 +1398,7 @@ class AnalyticsServer:
                 lblDateTo: "to",
                 btnApplyCustom: "Apply Filter",
                 kpiVol: "Total Print Volume",
-                kpiNg: "Average Reject Rate",
+                kpiNg: "Average FAIL Rate",
                 kpiBatch: "Total Completed Batches",
                 chartPieTitle: "Top 5 Products Distribution",
                 tblHeader: "Recent Production Batch History",
@@ -1370,8 +1408,8 @@ class AnalyticsServer:
                 thSrc: "Source File",
                 thTot: "Total Data",
                 thPrt: "Total Print",
-                thTotNg: "Total NG",
-                thTotOk: "Total OK",
+                thTotNg: "Total FAIL",
+                thTotOk: "Total PASS",
                 thUnused: "Unused",
                 thReprint: "Unused",
                 footerNote: "PT Smartek Sistem Inovasi © 2026 | Omega MX Batch Printing & Quality Control System v2.0 | Management Room View",
@@ -1386,12 +1424,12 @@ class AnalyticsServer:
                 noData: "No Data",
                 volLabel: "Print Volume",
                 labelTotalData: "Total Data",
-                labelTotalOk: "Total OK",
-                labelTotalNg: "Total NG",
+                labelTotalOk: "Total PASS",
+                labelTotalNg: "Total FAIL",
                 labelTotalUnused: "Total Unused",
                 emptyHist: "No production batch history recorded yet.",
                 emptyRange: "No production batch history in this date range.",
-                ngSuffix: "NG"
+                ngSuffix: "FAIL"
             }
         };
 
@@ -1599,9 +1637,9 @@ class AnalyticsServer:
                 gPath.setAttribute('stroke', '#94a3b8');
             }
 
-            // Total Lolos & Afkir
-            const okCnt = p.count_ok || 0;
-            const ngCnt = p.count_ng || 0;
+            // Total PASS & FAIL
+            const okCnt = (p.count_pass !== undefined ? p.count_pass : p.count_ok) || 0;
+            const ngCnt = (p.count_fail !== undefined ? p.count_fail : p.count_ng) || 0;
             document.getElementById('countOk').innerText = okCnt;
             document.getElementById('countNg').innerText = ngCnt;
 
@@ -1811,8 +1849,21 @@ class AnalyticsServer:
             if (elBtnCsv) elBtnCsv.setAttribute('href', exportUrl);
 
             // Update KPI Kumulatif
+            const getRowFail = (i) => {
+                const raw = (i.Total_FAIL !== undefined && i.Total_FAIL !== "") ? i.Total_FAIL : i.Total_NG;
+                return parseInt(raw) || 0;
+            };
+            const getRowPass = (i) => {
+                const raw = (i.Total_PASS !== undefined && i.Total_PASS !== "") ? i.Total_PASS : i.Total_OK;
+                if (raw !== undefined && raw !== "" && !isNaN(parseInt(raw))) {
+                    return parseInt(raw);
+                }
+                const tp = parseInt(i.Total_Print) || 0;
+                return Math.max(0, tp - getRowFail(i));
+            };
+
             const totalVol = filtered.reduce((s, i) => s + (parseInt(i.Total_Print) || 0), 0);
-            const totalNG = filtered.reduce((s, i) => s + (parseInt(i.Total_NG) || 0), 0);
+            const totalNG = filtered.reduce((s, i) => s + getRowFail(i), 0);
             const avgNG = filtered.length > 0 ? (totalNG / filtered.length).toFixed(2) : "0.0";
 
             document.getElementById('total_volume').innerText = totalVol.toLocaleString();
@@ -1820,7 +1871,7 @@ class AnalyticsServer:
             document.getElementById('total_batch').innerText = filtered.length.toLocaleString();
             document.getElementById('record_count').innerText = `${filtered.length} Batch`;
 
-            // Grafik Garis Tren Harian Terfilter Multiline (Total Data, Total OK, Total NG, Total Unused)
+            // Grafik Garis Tren Harian Terfilter Multiline (Total Data, Total PASS, Total FAIL, Total Unused)
             const dates = [...new Set(filtered.map(i => (i.Waktu_Selesai || "").split(' ')[0]).filter(Boolean))].sort();
 
             const totalDataArr = dates.map(d => filtered.filter(i => (i.Waktu_Selesai || "").startsWith(d)).reduce((s, i) => {
@@ -1830,16 +1881,11 @@ class AnalyticsServer:
             }, 0));
 
             const totalOkArr = dates.map(d => filtered.filter(i => (i.Waktu_Selesai || "").startsWith(d)).reduce((s, i) => {
-                if (i.Total_OK !== undefined && i.Total_OK !== "" && !isNaN(parseInt(i.Total_OK))) {
-                    return s + parseInt(i.Total_OK);
-                }
-                const tp = parseInt(i.Total_Print) || 0;
-                const ng = parseInt(i.Total_NG) || 0;
-                return s + Math.max(0, tp - ng);
+                return s + getRowPass(i);
             }, 0));
 
             const totalNgArr = dates.map(d => filtered.filter(i => (i.Waktu_Selesai || "").startsWith(d)).reduce((s, i) => {
-                return s + (parseInt(i.Total_NG) || 0);
+                return s + getRowFail(i);
             }, 0));
 
             const totalUnusedArr = dates.map(d => filtered.filter(i => (i.Waktu_Selesai || "").startsWith(d)).reduce((s, i) => {
@@ -1986,14 +2032,14 @@ class AnalyticsServer:
                 const rows = recent.map(r => {
                     const totData = parseInt(r.Total_Data) || 0;
                     const totPrt = parseInt(r.Total_Print) || 0;
-                    const totNgVal = parseInt(r.Total_NG) || 0;
-                    const totOkVal = r.Total_OK !== undefined ? (parseInt(r.Total_OK) || 0) : Math.max(0, totPrt - totNgVal);
+                    const totNgVal = getRowFail(r);
+                    const totOkVal = getRowPass(r);
                     const unusedVal = r.Total_Unused !== undefined ? (parseInt(r.Total_Unused) || 0) : Math.max(0, totData - totPrt);
 
-                    const totOkBadge = `<span class="tag-ok-clean">${totOkVal} OK</span>`;
+                    const totOkBadge = `<span class="tag-ok-clean">${totOkVal} PASS</span>`;
                     const totNgBadge = totNgVal > 0 
-                        ? `<span class="tag-ng-clean">${totNgVal} NG</span>` 
-                        : `<span class="tag-ok-clean">0 NG</span>`;
+                        ? `<span class="tag-ng-clean">${totNgVal} FAIL</span>` 
+                        : `<span class="tag-ok-clean">0 FAIL</span>`;
                     const unusedBadge = unusedVal > 0
                         ? `<span class="tag-reprint-clean">${unusedVal}</span>`
                         : `<span class="tag-zero-clean">0</span>`;

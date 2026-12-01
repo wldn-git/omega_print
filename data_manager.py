@@ -122,6 +122,54 @@ class DataManager:
         except Exception as e: 
             print(f"Error cleanup logs: {e}")
 
+    def _normalize_history_summary_df(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Normalisasi & migrasi kolom history_summary_log (Total_OK/Total_NG -> Total_PASS/Total_FAIL)"""
+        standard_cols = [
+            "Waktu_Mulai", "Waktu_Selesai", "Durasi", "Source", "PO", "Batch",
+            "Total_Data", "Total_Print", "Total_PASS", "Total_FAIL", "Total_Unused", "Report_File"
+        ]
+        if df is None or df.empty:
+            return pd.DataFrame(columns=standard_cols)
+
+        df = df.copy()
+        tot_p = pd.to_numeric(df.get("Total_Print", 0), errors="coerce").fillna(0)
+        tot_d = pd.to_numeric(df.get("Total_Data", 0), errors="coerce").fillna(0)
+
+        # Migrasi Total_NG -> Total_FAIL
+        s_fail = pd.to_numeric(df["Total_FAIL"], errors="coerce") if "Total_FAIL" in df.columns else pd.Series([float("nan")] * len(df), index=df.index)
+        if "Total_NG" in df.columns:
+            s_ng = pd.to_numeric(df["Total_NG"], errors="coerce")
+            s_fail = s_fail.fillna(s_ng)
+        df["Total_FAIL"] = s_fail.fillna(0).astype(int)
+
+        # Migrasi Total_OK -> Total_PASS
+        s_pass = pd.to_numeric(df["Total_PASS"], errors="coerce") if "Total_PASS" in df.columns else pd.Series([float("nan")] * len(df), index=df.index)
+        if "Total_OK" in df.columns:
+            s_ok = pd.to_numeric(df["Total_OK"], errors="coerce")
+            s_pass = s_pass.fillna(s_ok)
+        fallback_pass = (tot_p - df["Total_FAIL"]).apply(lambda v: max(0, int(v)))
+        df["Total_PASS"] = s_pass.fillna(fallback_pass).astype(int)
+
+        # Pastikan Total_Unused, PO, Batch tersedia
+        if "Total_Unused" not in df.columns or df["Total_Unused"].isna().any():
+            s_un = pd.to_numeric(df["Total_Unused"], errors="coerce") if "Total_Unused" in df.columns else pd.Series([float("nan")] * len(df), index=df.index)
+            fallback_un = (tot_d - tot_p).apply(lambda v: max(0, int(v)))
+            df["Total_Unused"] = s_un.fillna(fallback_un).astype(int)
+        else:
+            df["Total_Unused"] = pd.to_numeric(df["Total_Unused"], errors="coerce").fillna(0).astype(int)
+
+        if "PO" not in df.columns:
+            df["PO"] = "-"
+        if "Batch" not in df.columns:
+            df["Batch"] = "-"
+
+        for legacy_col in ("Total_OK", "Total_NG", "NG_Level"):
+            if legacy_col in df.columns:
+                df = df.drop(columns=[legacy_col])
+
+        ordered_cols = [c for c in standard_cols if c in df.columns] + [c for c in df.columns if c not in standard_cols]
+        return df[ordered_cols]
+
     def export_summary_csv(self, target_filepath: str, filter_val: str = None, start_date: str = None, end_date: str = None) -> bool:
         """Mengekspor data ringkasan riwayat produksi ke file CSV mentah"""
         try:
@@ -134,29 +182,13 @@ class DataManager:
 
             standard_cols = [
                 "Waktu_Mulai", "Waktu_Selesai", "Durasi", "Source", "PO", "Batch",
-                "Total_Data", "Total_Print", "Total_OK", "Total_NG", "Total_Unused", "Report_File"
+                "Total_Data", "Total_Print", "Total_PASS", "Total_FAIL", "Total_Unused", "Report_File"
             ]
 
             if df.empty:
-                # Tulis file kosong dengan header standar
                 pd.DataFrame(columns=standard_cols).to_csv(target_filepath, index=False, encoding='utf-8')
             else:
-                # Pastikan seluruh kolom standar tersedia & terhitung jika format historis lama
-                tot_p = pd.to_numeric(df.get("Total_Print", 0), errors="coerce").fillna(0)
-                tot_ng = pd.to_numeric(df.get("Total_NG", 0), errors="coerce").fillna(0)
-                tot_d = pd.to_numeric(df.get("Total_Data", 0), errors="coerce").fillna(0)
-
-                if "Total_OK" not in df.columns or df["Total_OK"].isna().any():
-                    df["Total_OK"] = (tot_p - tot_ng).apply(lambda v: max(0, int(v)))
-                if "Total_Unused" not in df.columns or df["Total_Unused"].isna().any():
-                    df["Total_Unused"] = (tot_d - tot_p).apply(lambda v: max(0, int(v)))
-                if "PO" not in df.columns:
-                    df["PO"] = "-"
-                if "Batch" not in df.columns:
-                    df["Batch"] = "-"
-                if "Total_NG" not in df.columns:
-                    df["Total_NG"] = tot_ng.astype(int)
-
+                df = self._normalize_history_summary_df(df)
                 export_cols = [c for c in standard_cols if c in df.columns]
                 df[export_cols].to_csv(target_filepath, index=False, encoding='utf-8')
             return True
@@ -436,6 +468,10 @@ class DataManager:
                     past_status = str(past_info.get('status', '')).strip().upper() if isinstance(past_info, dict) else ''
                     if not past_status or past_status == 'NAN':
                         past_status = '-'
+                    elif past_status == 'OK':
+                        past_status = 'PASS'
+                    elif past_status == 'NG':
+                        past_status = 'FAIL'
 
                     status_str = f" [Status: {past_status}]" if past_status != '-' else ""
                     if ts_date:
@@ -526,7 +562,14 @@ class DataManager:
             if batch and str(batch).strip().upper() not in ("SEMUA", "ALL", ""):
                 df = df[df['Batch'].astype(str).str.strip() == str(batch).strip()]
             if status and str(status).strip().upper() not in ("SEMUA", "ALL", ""):
-                df = df[df['Status'].astype(str).str.strip().str.upper() == str(status).strip().upper()]
+                st_req = str(status).strip().upper()
+                st_col = df['Status'].astype(str).str.strip().str.upper()
+                if st_req in ("PASS", "OK"):
+                    df = df[st_col.isin(["PASS", "OK"])]
+                elif st_req in ("FAIL", "NG"):
+                    df = df[st_col.isin(["FAIL", "NG", "REMOVED"])]
+                else:
+                    df = df[st_col == st_req]
             return df
         except Exception as e:
             print(f"Error reading master queue: {e}")
@@ -582,17 +625,21 @@ class DataManager:
         df = self.get_master_queue(po=po, batch=batch)
         if df.empty:
             return {
-                "total": 0, "ready": 0, "ok": 0, "ng": 0, "unused": 0,
+                "total": 0, "ready": 0, "pass": 0, "fail": 0, "ok": 0, "ng": 0, "unused": 0,
                 "sku": "-", "material": "-"
             }
         statuses = df['Status'].astype(str).str.upper().tolist()
         sku = df['SKU'].iloc[0] if not df['SKU'].empty else "-"
         mat = df['Material'].iloc[0] if not df['Material'].empty else "-"
+        pass_cnt = statuses.count("PASS") + statuses.count("OK")
+        fail_cnt = statuses.count("FAIL") + statuses.count("NG") + statuses.count("REMOVED")
         return {
             "total": len(df),
             "ready": statuses.count("READY"),
-            "ok": statuses.count("OK"),
-            "ng": statuses.count("NG") + statuses.count("REMOVED"),
+            "pass": pass_cnt,
+            "fail": fail_cnt,
+            "ok": pass_cnt,
+            "ng": fail_cnt,
             "unused": statuses.count("UNUSED"),
             "sku": sku,
             "material": mat
@@ -684,22 +731,7 @@ class DataManager:
             
         try:
             df = pd.read_csv(self.history_log_file)
-            tot_p = pd.to_numeric(df.get("Total_Print", 0), errors="coerce").fillna(0)
-            tot_ng = pd.to_numeric(df.get("Total_NG", 0), errors="coerce").fillna(0)
-            tot_d = pd.to_numeric(df.get("Total_Data", 0), errors="coerce").fillna(0)
-
-            if "Total_NG" not in df.columns:
-                df["Total_NG"] = tot_ng.astype(int)
-            if "Total_OK" not in df.columns or df["Total_OK"].isna().any():
-                df["Total_OK"] = (tot_p - tot_ng).apply(lambda v: max(0, int(v)))
-            if "Total_Unused" not in df.columns or df["Total_Unused"].isna().any():
-                df["Total_Unused"] = (tot_d - tot_p).apply(lambda v: max(0, int(v)))
-            if "PO" not in df.columns:
-                df["PO"] = "-"
-            if "Batch" not in df.columns:
-                df["Batch"] = "-"
-            if "NG_Level" in df.columns:
-                df = df.drop(columns=["NG_Level"])
+            df = self._normalize_history_summary_df(df)
 
             df = df.sort_values(by="Waktu_Selesai", ascending=False) 
             
@@ -735,17 +767,18 @@ class DataManager:
         if not history_records and total_unused == 0: return False, "Tidak ada data history."
         
         df_history = pd.DataFrame(history_records) if history_records else pd.DataFrame(columns=["No", "SKU", "Coupon QR", "Material Code", "Status", "Scanner 1", "Scanner 2"])
-        total_ok = len(df_history[df_history['Status'] == 'OK']) if 'Status' in df_history.columns else 0
-        total_ng = len(df_history[df_history['Status'].isin(['NG', 'REMOVED'])]) if 'Status' in df_history.columns else 0
-        total_printed = len(df_history[df_history['Status'].isin(['OK', 'NG', 'REMOVED'])]) if 'Status' in df_history.columns else len(df_history)
+        st_upper = df_history['Status'].astype(str).str.strip().str.upper() if 'Status' in df_history.columns else pd.Series(dtype=str)
+        total_pass = int(st_upper.isin(['PASS', 'OK']).sum()) if 'Status' in df_history.columns else 0
+        total_fail = int(st_upper.isin(['FAIL', 'NG', 'REMOVED']).sum()) if 'Status' in df_history.columns else 0
+        total_printed = int(st_upper.isin(['PASS', 'OK', 'FAIL', 'NG', 'REMOVED']).sum()) if 'Status' in df_history.columns else len(df_history)
 
         summary_data = {
             "PO": [po if po else "-"],
             "Batch": [batch if batch else "-"],
             "Load Data": [total_load_data],
             "Total Print": [total_printed],
-            "Total OK": [total_ok],
-            "Total NG": [total_ng],
+            "Total PASS": [total_pass],
+            "Total FAIL": [total_fail],
             "Total Unused": [total_unused]
         }
         df_summary = pd.DataFrame(summary_data)
@@ -810,8 +843,8 @@ class DataManager:
                 "Batch": batch if batch else "-",
                 "Total_Data": total_load_data, 
                 "Total_Print": total_printed, 
-                "Total_OK": total_ok,
-                "Total_NG": total_ng,
+                "Total_PASS": total_pass,
+                "Total_FAIL": total_fail,
                 "Total_Unused": total_unused,
                 "Report_File": relative_report_path
             }])
@@ -819,15 +852,11 @@ class DataManager:
             if os.path.exists(self.history_log_file):
                 try:
                     existing_df = pd.read_csv(self.history_log_file)
-                    for col_needed in ["PO", "Batch", "Total_OK", "Total_NG", "Total_Unused"]:
-                        if col_needed not in existing_df.columns:
-                            existing_df[col_needed] = "-" if "Total" not in col_needed else 0
-                    if "NG_Level" in existing_df.columns:
-                        existing_df = existing_df.drop(columns=["NG_Level"])
-                    existing_df.to_csv(self.history_log_file, index=False)
+                    existing_df = self._normalize_history_summary_df(existing_df)
+                    combined_df = pd.concat([existing_df, new_log], ignore_index=True)
+                    combined_df.to_csv(self.history_log_file, index=False)
                 except Exception:
-                    pass
-                new_log.to_csv(self.history_log_file, mode='a', header=False, index=False)
+                    new_log.to_csv(self.history_log_file, mode='a', header=False, index=False)
             else:
                 new_log.to_csv(self.history_log_file, index=False)
                 
@@ -935,8 +964,8 @@ class DataManager:
         raw_coupons = session_data.get("raw_coupons", [])
 
         total_judged = len(judged_records)
-        total_ok = sum(1 for r in judged_records if str(r.get("Status", "")).upper() == "OK")
-        total_ng = sum(1 for r in judged_records if str(r.get("Status", "")).upper() in ("NG", "REMOVED"))
+        total_pass = sum(1 for r in judged_records if str(r.get("Status", "")).upper() in ("PASS", "OK"))
+        total_fail = sum(1 for r in judged_records if str(r.get("Status", "")).upper() in ("FAIL", "NG", "REMOVED"))
         total_unused = max(0, target_total - total_judged)
 
         records = list(judged_records)
@@ -1005,8 +1034,10 @@ class DataManager:
             "po": po,
             "batch": batch,
             "total_target": target_total,
-            "total_ok": total_ok,
-            "total_ng": total_ng,
+            "total_pass": total_pass,
+            "total_fail": total_fail,
+            "total_ok": total_pass,
+            "total_ng": total_fail,
             "total_unused": total_unused,
             "report_path": msg_or_path,
             "records_count": len(records),
