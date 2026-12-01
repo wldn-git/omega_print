@@ -277,6 +277,45 @@ class TestNullPOBatchSelectionInGUI(unittest.TestCase):
         # Format Tanggal Packing wajib DD-MM-YYYY HH:MM:SS
         self.assertRegex(rec["Tanggal Packing"], r"^\d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2}$")
 
+    def test_02_clear_master_queue_works_in_english_all_mode_and_batch_only_filter(self):
+        """Verifikasi tombol Clear Queue menghapus seluruh antrean saat filter PO='ALL' & Batch='ALL', serta hapus per Batch"""
+        src_path = os.path.join(self.tmpdir.name, "clear_queue_test.xlsx")
+        pd.DataFrame([
+            {
+                "ProductSKU": "NK6172", "CouponCode": "CLR_Q_001", "MaterialCode": "M1",
+                "PO": "1100001141", "Batch": 21272301, "Tanggal Packing": "", "Remark": "", "Tanggal Generate": "26-11-2026"
+            },
+            {
+                "ProductSKU": "NK6172", "CouponCode": "CLR_Q_002", "MaterialCode": "M2",
+                "PO": "", "Batch": 21272302, "Tanggal Packing": "", "Remark": "", "Tanggal Generate": "26-11-2026"
+            }
+        ], columns=EXPECTED_UPLOAD_COLS).to_excel(src_path, index=False)
+
+        self.app.data_manager.clear_master_items()
+        res = self.app.data_manager.upload_and_clean_files([src_path])
+        self.assertEqual(res["valid_count"], 2)
+
+        # 1. Hapus hanya Batch 21272302 saat Filter PO = "ALL"
+        self.app.cb_upload_filter_po.set("ALL")
+        self.app.cb_upload_filter_batch.set("21272302")
+        with patch('main.messagebox.askyesno', return_value=True), \
+             patch('main.messagebox.showinfo'):
+            self.app.on_clear_master_queue()
+
+        rem_df = self.app.data_manager.get_master_queue()
+        self.assertEqual(len(rem_df), 1)
+        self.assertEqual(rem_df.iloc[0]["Batch"], "21272301")
+
+        # 2. Hapus seluruh sisa antrean saat Filter PO = "ALL" dan Filter Batch = "ALL" (mode Inggris)
+        self.app.cb_upload_filter_po.set("ALL")
+        self.app.cb_upload_filter_batch.set("ALL")
+        with patch('main.messagebox.askyesno', return_value=True), \
+             patch('main.messagebox.showinfo'):
+            self.app.on_clear_master_queue()
+
+        empty_df = self.app.data_manager.get_master_queue()
+        self.assertEqual(len(empty_df), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

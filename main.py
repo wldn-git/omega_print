@@ -1892,16 +1892,22 @@ class OmegaBatchApp:
                 messagebox.showerror("Gagal", "Gagal membuat berkas template Excel.", parent=self.root)
 
     def on_clear_master_queue(self):
-        """Menghapus data dari antrean master (sesuai filter aktif atau keseluruhan)"""
-        flt_po = self.cb_upload_filter_po.get().strip() if hasattr(self, 'cb_upload_filter_po') else "SEMUA"
-        flt_batch = self.cb_upload_filter_batch.get().strip() if hasattr(self, 'cb_upload_filter_batch') else "SEMUA"
+        """Menghapus data dari antrean master (sesuai filter aktif atau keseluruhan, mendukung bahasa ID/EN)"""
+        flt_po = self.cb_upload_filter_po.get().strip() if hasattr(self, 'cb_upload_filter_po') else ""
+        flt_batch = self.cb_upload_filter_batch.get().strip() if hasattr(self, 'cb_upload_filter_batch') else ""
 
-        if flt_po not in ("SEMUA", "") and flt_batch not in ("SEMUA", ""):
+        is_po_filtered = flt_po.upper() not in ("SEMUA", "ALL", "")
+        is_batch_filtered = flt_batch.upper() not in ("SEMUA", "ALL", "")
+
+        if is_po_filtered and is_batch_filtered:
             msg = f"Hapus seluruh data antrean untuk PO: {flt_po} | Batch: {flt_batch}?"
             po_arg, batch_arg = flt_po, flt_batch
-        elif flt_po not in ("SEMUA", ""):
+        elif is_po_filtered:
             msg = f"Hapus seluruh data antrean untuk PO: {flt_po}?"
             po_arg, batch_arg = flt_po, None
+        elif is_batch_filtered:
+            msg = f"Hapus seluruh data antrean untuk Batch: {flt_batch}?"
+            po_arg, batch_arg = None, flt_batch
         else:
             msg = "Apakah Anda yakin ingin MENGHAPUS SELURUH antrean data master?"
             po_arg, batch_arg = None, None

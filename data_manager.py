@@ -901,17 +901,18 @@ class DataManager:
             if df.empty:
                 return 0
             initial_count = len(df)
-            po_s = str(po).strip() if po is not None else ""
-            batch_s = str(batch).strip() if batch is not None else ""
-            if po_s in ("-", "(Tanpa PO)", "(No PO)"):
-                po_s = ""
+            po_raw = str(po).strip() if po is not None else ""
+            batch_raw = str(batch).strip() if batch is not None else ""
+            po_is_null_filter = po_raw in ("-", "(Tanpa PO)", "(No PO)")
+            po_s = "" if (po_raw.upper() in ("SEMUA", "ALL", "") or po_is_null_filter) else po_raw
+            batch_s = "" if batch_raw.upper() in ("SEMUA", "ALL", "") else batch_raw
 
             if po_s and batch_s:
                 df = df[~((df['PO'].astype(str).str.strip() == po_s) & (df['Batch'].astype(str).str.strip() == batch_s))]
             elif po_s:
                 df = df[df['PO'].astype(str).str.strip() != po_s]
             elif batch_s:
-                if po is not None and str(po).strip() in ("", "-", "(Tanpa PO)", "(No PO)"):
+                if po_is_null_filter:
                     df = df[~(df['PO'].astype(str).str.strip().isin(["", "-"]) & (df['Batch'].astype(str).str.strip() == batch_s))]
                 else:
                     df = df[df['Batch'].astype(str).str.strip() != batch_s]
