@@ -405,6 +405,7 @@ class DataManager:
                                 "batch": str(r.get('Batch', '-')).strip(),
                                 "po": str(r.get('PO', '-')).strip(),
                                 "file": str(r.get('Source_File', '-')).strip(),
+                                "status": str(r.get('Status', '')).strip().upper(),
                             }
         except Exception as ex:
             print(f"Error reading existing master queue: {ex}")
@@ -553,6 +554,11 @@ class DataManager:
                 # 3. Validasi Kupon Sudah Ada di Antrean Master
                 if coupon_val in existing_master_coupons:
                     mq_info = existing_master_coupons.get(coupon_val, {})
+                    mq_st = str(mq_info.get("status", "")).strip().upper() if isinstance(mq_info, dict) else ""
+                    if mq_st == "OK":
+                        mq_st = "PASS"
+                    elif mq_st == "NG":
+                        mq_st = "FAIL"
                     extra = []
                     if isinstance(mq_info, dict):
                         if mq_info.get("batch") and mq_info["batch"] != "-":
@@ -564,10 +570,16 @@ class DataManager:
                     else:
                         reason_msg = "Kupon sudah ada di antrean master"
 
+                    is_reusable_mq = (mq_st == "UNUSED")
+                    if is_reusable_mq:
+                        seen_in_this_upload[coupon_val] = {"file": fname, "row": row_no}
+
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
                         "Material": mat_val, "PO": po_val, "Batch": batch_val,
-                        "History_Status": "-",
+                        "Remark": remark_val, "Tanggal_Generate": tgl_gen_val,
+                        "History_Status": mq_st if mq_st else "-",
+                        "Reusable": is_reusable_mq,
                         "Reason": reason_msg
                     })
                     continue
@@ -591,17 +603,23 @@ class DataManager:
                     else:
                         reason_msg = f"Kupon duplikat riwayat produksi{status_str} ({retention_days} hari terakhir)"
 
+                    is_reusable_hist = (past_status == "UNUSED")
+                    if is_reusable_hist:
+                        seen_in_this_upload[coupon_val] = {"file": fname, "row": row_no}
+
                     rejected_records.append({
                         "Row": row_no, "File": fname, "SKU": sku_val, "Coupon": coupon_val,
                         "Material": mat_val, "PO": po_val, "Batch": batch_val,
+                        "Remark": remark_val, "Tanggal_Generate": tgl_gen_val,
                         "History_Status": past_status,
+                        "Reusable": is_reusable_hist,
                         "Reason": reason_msg
                     })
                     continue
 
                 # Lolos seluruh kriteria validasi
                 seen_in_this_upload[coupon_val] = {"file": fname, "row": row_no}
-                existing_master_coupons[coupon_val] = {"file": fname, "batch": batch_val, "po": po_val}
+                existing_master_coupons[coupon_val] = {"file": fname, "batch": batch_val, "po": po_val, "status": "READY"}
 
                 valid_records.append({
                     "ID": str(next_id),
@@ -645,10 +663,139 @@ class DataManager:
             "retention_days": retention_days,
         }
 
+    def reuse_unused_coupons(self, rows_to_reuse: list) -> dict:
+        """
+        Melepas kunci riwayat duplikasi khusus untuk kupon berstatus UNUSED
+        (menghapus dari printed_coupons_index.csv tanpa mengubah arsip Excel laporan lama),
+        dan langsung memasukkan kupon tersebut ke master_queue.csv sebagai READY.
+        Kupon PASS/FAIL/REMOVED ditolak secara mutlak.
+        """
+        self.ensure_master_queue()
+        self.ensure_coupon_index()
+
+        if not rows_to_reuse:
+            return {"reused_count": 0, "reused_coupons": [], "skipped_count": 0}
+
+        # Filter ketat: hanya baris dengan History_Status == 'UNUSED' dan Reusable == True
+        eligible_rows = []
+        seen_coupons = set()
+        skipped_count = 0
+
+        for r in rows_to_reuse:
+            if not isinstance(r, dict):
+                skipped_count += 1
+                continue
+            h_st = str(r.get("History_Status", "")).strip().upper()
+            is_reusable = bool(r.get("Reusable", h_st == "UNUSED"))
+            coupon_val = self.sanitize_field(r.get("Coupon", ""))
+            is_b_int, _b_int, batch_val = self._normalize_batch_int(r.get("Batch", ""))
+
+            if h_st != "UNUSED" or not is_reusable or not coupon_val or not is_b_int or coupon_val in seen_coupons:
+                skipped_count += 1
+                continue
+
+            seen_coupons.add(coupon_val)
+            eligible_rows.append((r, coupon_val, batch_val))
+
+        if not eligible_rows:
+            return {"reused_count": 0, "reused_coupons": [], "skipped_count": skipped_count}
+
+        # Cek master_queue.csv: tolak jika kupon sudah aktif (READY/PASS/FAIL/REMOVED), hapus jika UNUSED lama
+        mq_df = self._read_master_queue_df()
+        active_locked_coupons = set()
+        if not mq_df.empty:
+            for _, mr in mq_df.iterrows():
+                c = str(mr.get("Coupon", "")).strip()
+                st = str(mr.get("Status", "")).strip().upper()
+                if c and st != "UNUSED":
+                    active_locked_coupons.add(c)
+
+        final_rows = []
+        final_coupons = []
+        for r, c_val, b_val in eligible_rows:
+            if c_val in active_locked_coupons:
+                skipped_count += 1
+                continue
+            final_rows.append((r, c_val, b_val))
+            final_coupons.append(c_val)
+
+        if not final_rows:
+            return {"reused_count": 0, "reused_coupons": [], "skipped_count": skipped_count}
+
+        coupons_set = set(final_coupons)
+
+        # 1. Hapus kupon UNUSED terpilih dari printed_coupons_index.csv (arsip Excel lama tetap utuh untuk audit)
+        try:
+            if os.path.exists(self.coupon_index_file) and os.stat(self.coupon_index_file).st_size > 0:
+                idx_df = pd.read_csv(self.coupon_index_file, dtype=str, keep_default_na=False)
+                if not idx_df.empty and 'Coupon' in idx_df.columns:
+                    # Hapus hanya entri yang berstatus UNUSED (atau cocok kupon yang terverifikasi UNUSED)
+                    c_col = idx_df['Coupon'].astype(str).str.strip()
+                    st_col = idx_df['Status'].astype(str).str.strip().str.upper() if 'Status' in idx_df.columns else pd.Series([""] * len(idx_df))
+                    drop_mask = c_col.isin(coupons_set) & (st_col == "UNUSED")
+                    idx_df = idx_df[~drop_mask]
+                    idx_df.to_csv(self.coupon_index_file, index=False)
+        except Exception as e_idx:
+            print(f"Error removing reused UNUSED coupons from index: {e_idx}")
+
+        # 2. Hapus baris UNUSED lama di master_queue.csv jika masih ada, lalu tambahkan sebagai READY
+        if not mq_df.empty:
+            mq_c = mq_df['Coupon'].astype(str).str.strip()
+            mq_st = mq_df['Status'].astype(str).str.strip().str.upper()
+            mq_df = mq_df[~(mq_c.isin(coupons_set) & (mq_st == "UNUSED"))].copy()
+
+        next_id = 1
+        if not mq_df.empty and 'ID' in mq_df.columns:
+            valid_ids = [int(x) for x in mq_df['ID'] if str(x).strip().isdigit()]
+            if valid_ids:
+                next_id = max(valid_ids) + 1
+
+        now_ts = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        new_mq_records = []
+        for r, c_val, b_val in final_rows:
+            po_s = self.sanitize_field(r.get("PO", ""))
+            if po_s in ("-", "nan", "None"):
+                po_s = ""
+            rem_s = self.sanitize_field(r.get("Remark", ""))
+            if rem_s in ("-", "nan", "None"):
+                rem_s = ""
+            tgen_s = self._format_date_dmy(r.get("Tanggal_Generate", r.get("Tanggal Generate", "")))
+            new_mq_records.append({
+                "ID": str(next_id),
+                "Upload_Time": now_ts,
+                "Source_File": str(r.get("File", r.get("Source_File", "REUSE")) or "REUSE"),
+                "SKU": self.sanitize_field(r.get("SKU", "-")) or "-",
+                "Coupon": c_val,
+                "Material": self.sanitize_field(r.get("Material", "-")) or "-",
+                "PO": po_s,
+                "Batch": b_val,
+                "Tanggal_Packing": "",
+                "Remark": rem_s,
+                "Tanggal_Generate": tgen_s,
+                "Status": "READY",
+                "Reader1": "",
+                "Reader2": "",
+                "Judged_Time": ""
+            })
+            next_id += 1
+
+        df_new_mq = pd.DataFrame(new_mq_records, columns=self.MASTER_QUEUE_COLUMNS)
+        df_combined = pd.concat([mq_df, df_new_mq], ignore_index=True) if not mq_df.empty else df_new_mq
+        df_combined.to_csv(self.master_queue_file, index=False, encoding='utf-8')
+
+        return {
+            "reused_count": len(final_coupons),
+            "reused_coupons": final_coupons,
+            "skipped_count": skipped_count
+        }
+
     def export_rejected_rows_csv(self, rejected_rows: list, target_filepath: str) -> bool:
         """Menyimpan daftar baris yang ditolak ke file CSV agar dapat diserahkan ke Admin"""
         try:
             df = pd.DataFrame(rejected_rows)
+            for internal_col in ("Reusable",):
+                if internal_col in df.columns:
+                    df = df.drop(columns=[internal_col])
             df.to_csv(target_filepath, index=False, encoding='utf-8')
             return True
         except Exception as e:

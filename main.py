@@ -1956,43 +1956,65 @@ class OmegaBatchApp:
         tk.Label(c_load, text=str(summary.get("total_loaded", 0)), font=("Segoe UI", 20, "bold"), fg="#1e293b", bg="#ffffff").pack()
 
         # Card Sah
+        state_counts = {
+            "valid": int(summary.get("valid_count", 0)),
+            "invalid": int(summary.get("invalid_count", 0)),
+        }
         c_valid = tk.Frame(f_cards, bg="#f0fdf4", relief="flat", highlightthickness=1, highlightbackground="#86efac", padx=12, pady=10)
         c_valid.pack(side=tk.LEFT, expand=True, fill=tk.BOTH, padx=(5, 5))
         tk.Label(c_valid, text=tr("card_valid_count"), font=("Segoe UI", 8, "bold"), fg="#15803d", bg="#f0fdf4").pack()
-        tk.Label(c_valid, text=str(summary.get("valid_count", 0)), font=("Segoe UI", 20, "bold"), fg="#16a34a", bg="#f0fdf4").pack()
+        lbl_valid_num = tk.Label(c_valid, text=str(state_counts["valid"]), font=("Segoe UI", 20, "bold"), fg="#16a34a", bg="#f0fdf4")
+        lbl_valid_num.pack()
 
         # Card Tidak Sah
         c_invalid = tk.Frame(f_cards, bg="#fef2f2", relief="flat", highlightthickness=1, highlightbackground="#fca5a5", padx=12, pady=10)
         c_invalid.pack(side=tk.LEFT, expand=True, fill=tk.BOTH, padx=(5, 0))
         tk.Label(c_invalid, text=tr("card_invalid_count"), font=("Segoe UI", 8, "bold"), fg="#b91c1c", bg="#fef2f2").pack()
-        tk.Label(c_invalid, text=str(summary.get("invalid_count", 0)), font=("Segoe UI", 20, "bold"), fg="#dc2626", bg="#fef2f2").pack()
+        lbl_invalid_num = tk.Label(c_invalid, text=str(state_counts["invalid"]), font=("Segoe UI", 20, "bold"), fg="#dc2626", bg="#fef2f2")
+        lbl_invalid_num.pack()
+
+        dlg.lbl_valid_num = lbl_valid_num
+        dlg.lbl_invalid_num = lbl_invalid_num
 
         # Tabel Baris Ditolak jika ada
-        rejected_rows = summary.get("rejected_rows", [])
-        if rejected_rows:
-            lbl_rej = tk.Label(container, text=tr("lbl_rejection_list_title"), font=("Segoe UI", 9, "bold"), fg="#b91c1c", bg="#f8fafc")
-            lbl_rej.pack(anchor="w", pady=(4, 4))
+        active_rejected_rows = list(summary.get("rejected_rows", []))
+        item_row_map = {}           # iid -> dict baris rejected
+        reusable_iids = set()       # iid yang memenuhi syarat REUSE (khusus UNUSED)
+        selected_reuse_iids = set() # iid UNUSED yang sedang dicentang
+        btn_select_all_unused = None
+        btn_reuse_unused = None
+        btn_dl_rej = None
+
+        if active_rejected_rows:
+            f_rej_hdr = tk.Frame(container, bg="#f8fafc")
+            f_rej_hdr.pack(fill=tk.X, pady=(4, 4))
+
+            lbl_rej = tk.Label(f_rej_hdr, text=tr("lbl_rejection_list_title"), font=("Segoe UI", 9, "bold"), fg="#b91c1c", bg="#f8fafc")
+            lbl_rej.pack(side=tk.LEFT, anchor="w")
 
             f_rej_tree = tk.Frame(container, bg="#ffffff", highlightthickness=1, highlightbackground="#fca5a5")
             f_rej_tree.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
 
-            rej_cols = ("row", "file", "coupon", "hist_status", "reason")
+            rej_cols = ("select", "row", "file", "coupon", "hist_status", "reason")
             tree_rej = ttk.Treeview(f_rej_tree, columns=rej_cols, show='headings', height=6)
+            tree_rej.heading("select", text=tr("col_rejected_select"))
             tree_rej.heading("row", text=tr("col_rejected_row"))
             tree_rej.heading("file", text=tr("col_rejected_file"))
             tree_rej.heading("coupon", text=tr("col_upload_coupon"))
             tree_rej.heading("hist_status", text=tr("col_rejected_hist_status"))
             tree_rej.heading("reason", text=tr("col_rejected_reason"))
 
-            tree_rej.column("row", width=60, minwidth=50, stretch=False, anchor=tk.CENTER)
-            tree_rej.column("file", width=200, minwidth=140, stretch=False)
-            tree_rej.column("coupon", width=130, minwidth=100, stretch=False, anchor=tk.CENTER)
-            tree_rej.column("hist_status", width=110, minwidth=90, stretch=False, anchor=tk.CENTER)
-            tree_rej.column("reason", width=400, minwidth=260, stretch=True)
+            tree_rej.column("select", width=55, minwidth=48, stretch=False, anchor=tk.CENTER)
+            tree_rej.column("row", width=55, minwidth=45, stretch=False, anchor=tk.CENTER)
+            tree_rej.column("file", width=190, minwidth=130, stretch=False)
+            tree_rej.column("coupon", width=125, minwidth=95, stretch=False, anchor=tk.CENTER)
+            tree_rej.column("hist_status", width=105, minwidth=85, stretch=False, anchor=tk.CENTER)
+            tree_rej.column("reason", width=370, minwidth=240, stretch=True)
 
             tree_rej.tag_configure("hist_ok", foreground="#15803d")
             tree_rej.tag_configure("hist_ng", foreground="#dc2626")
             tree_rej.tag_configure("hist_unused", foreground="#b45309")
+            tree_rej.tag_configure("hist_unused_checked", foreground="#92400e", background="#fef3c7")
 
             sb_rej_y = ttk.Scrollbar(f_rej_tree, orient="vertical", command=tree_rej.yview)
             sb_rej_x = ttk.Scrollbar(f_rej_tree, orient="horizontal", command=tree_rej.xview)
@@ -2032,7 +2054,9 @@ class OmegaBatchApp:
                 if not sel:
                     return
                 vals = tree_rej.item(sel[0]).get("values", [])
-                if len(vals) >= 5:
+                if len(vals) >= 6:
+                    row_num, file_name, coupon_code, hist_status, reason_txt = vals[1], vals[2], vals[3], vals[4], vals[5]
+                elif len(vals) == 5:
                     row_num, file_name, coupon_code, hist_status, reason_txt = vals[0], vals[1], vals[2], vals[3], vals[4]
                 elif len(vals) == 4:
                     row_num, file_name, coupon_code, reason_txt = vals[0], vals[1], vals[2], vals[3]
@@ -2047,9 +2071,90 @@ class OmegaBatchApp:
                 lbl_detail_meta.config(text=meta_txt)
                 lbl_detail_val.config(text=str(reason_txt), fg="#b91c1c", font=("Segoe UI", 9, "bold"))
 
-            tree_rej.bind("<<TreeviewSelect>>", _on_row_select)
+            def _refresh_reuse_controls():
+                total_unused = len(reusable_iids)
+                sel_cnt = len(selected_reuse_iids)
+                if btn_select_all_unused is not None:
+                    if total_unused > 0:
+                        if sel_cnt == total_unused:
+                            btn_select_all_unused.config(
+                                text=tr("btn_deselect_all_unused", count=total_unused),
+                                state="normal",
+                                bg="#fef3c7", fg="#92400e"
+                            )
+                        else:
+                            btn_select_all_unused.config(
+                                text=tr("btn_select_all_unused", count=total_unused),
+                                state="normal",
+                                bg="#ffffff", fg="#b45309"
+                            )
+                    else:
+                        btn_select_all_unused.config(
+                            text=tr("btn_select_all_unused", count=0),
+                            state="disabled",
+                            bg="#f1f5f9", fg="#94a3b8"
+                        )
+                if btn_reuse_unused is not None:
+                    btn_reuse_unused.config(text=tr("btn_reuse_unused", count=sel_cnt))
+                    if sel_cnt > 0:
+                        btn_reuse_unused.config(state="normal", bg="#d97706", fg="#ffffff")
+                    else:
+                        btn_reuse_unused.config(state="disabled", bg="#cbd5e1", fg="#64748b")
+                if btn_dl_rej is not None:
+                    btn_dl_rej.config(state="normal" if active_rejected_rows else "disabled")
 
-            for r in rejected_rows:
+            def _toggle_iid_reuse(iid):
+                if iid not in reusable_iids:
+                    return False
+                if iid in selected_reuse_iids:
+                    selected_reuse_iids.remove(iid)
+                    tree_rej.set(iid, "select", "[ ]")
+                    tree_rej.item(iid, tags=("hist_unused",))
+                else:
+                    selected_reuse_iids.add(iid)
+                    tree_rej.set(iid, "select", "[X]")
+                    tree_rej.item(iid, tags=("hist_unused_checked",))
+                _refresh_reuse_controls()
+                return True
+
+            def _toggle_select_all_unused():
+                if not reusable_iids:
+                    return
+                if len(selected_reuse_iids) == len(reusable_iids):
+                    for iid in list(reusable_iids):
+                        selected_reuse_iids.discard(iid)
+                        tree_rej.set(iid, "select", "[ ]")
+                        tree_rej.item(iid, tags=("hist_unused",))
+                else:
+                    for iid in list(reusable_iids):
+                        selected_reuse_iids.add(iid)
+                        tree_rej.set(iid, "select", "[X]")
+                        tree_rej.item(iid, tags=("hist_unused_checked",))
+                _refresh_reuse_controls()
+
+            def _on_tree_click(event):
+                col = tree_rej.identify_column(event.x)
+                iid = tree_rej.identify_row(event.y)
+                if col == "#1" and iid in reusable_iids:
+                    _toggle_iid_reuse(iid)
+
+            def _on_tree_double_click(event):
+                iid = tree_rej.identify_row(event.y)
+                if iid in reusable_iids:
+                    _toggle_iid_reuse(iid)
+
+            def _on_tree_space(event):
+                sel = tree_rej.selection()
+                for iid in sel:
+                    if iid in reusable_iids:
+                        _toggle_iid_reuse(iid)
+
+            tree_rej.bind("<<TreeviewSelect>>", _on_row_select)
+            tree_rej.bind("<Button-1>", _on_tree_click)
+            tree_rej.bind("<Double-1>", _on_tree_double_click)
+            tree_rej.bind("<space>", _on_tree_space)
+
+            for r in active_rejected_rows:
                 h_st = str(r.get("History_Status", r.get("Status", "-"))).strip().upper()
                 if not h_st or h_st == "NAN":
                     h_st = "-"
@@ -2057,6 +2162,9 @@ class OmegaBatchApp:
                     h_st = "PASS"
                 elif h_st == "NG":
                     h_st = "FAIL"
+
+                is_reusable = (h_st == "UNUSED") and bool(r.get("Reusable", True))
+                sel_mark = "[ ]" if is_reusable else "-"
 
                 tag = ""
                 if h_st == "PASS":
@@ -2066,13 +2174,30 @@ class OmegaBatchApp:
                 elif h_st == "UNUSED":
                     tag = "hist_unused"
 
-                tree_rej.insert("", "end", values=(
+                iid = tree_rej.insert("", "end", values=(
+                    sel_mark,
                     r.get("Row", "-"),
                     r.get("File", "-"),
                     r.get("Coupon", "-"),
                     h_st,
                     r.get("Reason", "-")
                 ), tags=(tag,) if tag else ())
+                item_row_map[iid] = r
+                if is_reusable:
+                    reusable_iids.add(iid)
+
+            if reusable_iids:
+                btn_select_all_unused = tk.Button(
+                    f_rej_hdr,
+                    text=tr("btn_select_all_unused", count=len(reusable_iids)),
+                    font=("Segoe UI", 8, "bold"),
+                    fg="#b45309", bg="#ffffff",
+                    activebackground="#fef3c7", activeforeground="#92400e",
+                    relief="flat", highlightthickness=1, highlightbackground="#f59e0b",
+                    padx=10, pady=2, cursor="hand2",
+                    command=_toggle_select_all_unused
+                )
+                btn_select_all_unused.pack(side=tk.RIGHT)
 
             # Pilih baris pertama secara default agar rincian langsung terlihat
             children = tree_rej.get_children()
@@ -2088,17 +2213,24 @@ class OmegaBatchApp:
                     lbl_detail_val.config(wraplength=new_w)
             dlg.bind("<Configure>", _on_dlg_configure)
 
-            # Simpan referensi widget untuk kemudahan pengetesan unit test
+            # Simpan referensi widget & aksi untuk kemudahan pengetesan unit test
             dlg.tree_rej = tree_rej
             dlg.lbl_detail_val = lbl_detail_val
             dlg.lbl_detail_meta = lbl_detail_meta
+            dlg.reusable_iids = reusable_iids
+            dlg.selected_reuse_iids = selected_reuse_iids
+            dlg.toggle_iid_reuse = _toggle_iid_reuse
+            dlg.toggle_select_all_unused = _toggle_select_all_unused
+            dlg.btn_select_all_unused = btn_select_all_unused
 
         # Bottom Buttons
         f_bot = tk.Frame(container, bg="#f8fafc")
         f_bot.pack(fill=tk.X, pady=(4, 0))
 
-        if rejected_rows:
+        if active_rejected_rows:
             def _export_csv():
+                if not active_rejected_rows:
+                    return
                 fp = filedialog.asksaveasfilename(
                     parent=dlg,
                     title="Simpan CSV Baris Ditolak" if i18n.get_lang() == "id" else "Save Rejected Rows CSV",
@@ -2107,7 +2239,7 @@ class OmegaBatchApp:
                     filetypes=[("CSV Files", "*.csv")]
                 )
                 if fp:
-                    if self.data_manager.export_rejected_rows_csv(rejected_rows, fp):
+                    if self.data_manager.export_rejected_rows_csv(active_rejected_rows, fp):
                         msg = f"Daftar baris ditolak berhasil disimpan ke:\n{fp}" if i18n.get_lang() == "id" else f"Rejected rows list saved to:\n{fp}"
                         title_done = "Sukses" if i18n.get_lang() == "id" else "Success"
                         messagebox.showinfo(title_done, msg, parent=dlg)
@@ -2115,8 +2247,103 @@ class OmegaBatchApp:
             btn_dl_rej = ttk.Button(f_bot, text=tr("btn_export_rejected_csv"), style="Toolbar.TButton", command=_export_csv)
             btn_dl_rej.pack(side=tk.LEFT)
 
+            def _execute_reuse_selected():
+                if not selected_reuse_iids:
+                    return False
+                sel_iids_snapshot = [iid for iid in tree_rej.get_children() if iid in selected_reuse_iids]
+                sel_rows = [item_row_map[iid] for iid in sel_iids_snapshot if iid in item_row_map]
+                if not sel_rows:
+                    return False
+
+                # 1. Konfirmasi eksplisit apakah kupon UNUSED benar-benar ingin di-REUSE
+                ans = messagebox.askyesno(
+                    tr("confirm_reuse_title"),
+                    tr("confirm_reuse_body", count=len(sel_rows)),
+                    parent=dlg
+                )
+                if not ans:
+                    return False
+
+                # 2. Otorisasi Admin / Developer (mengikuti aturan ver6.6: Operator wajib input kredensial Admin/Developer)
+                if not self.require_admin_authorization(f"REUSE {len(sel_rows)} Kupon UNUSED", parent=dlg):
+                    return False
+
+                # 3. Eksekusi lepas history UNUSED & masukkan langsung ke master_queue.csv sebagai READY
+                res_reuse = self.data_manager.reuse_unused_coupons(sel_rows)
+                reused_cnt = int(res_reuse.get("reused_count", 0))
+                reused_set = set(res_reuse.get("reused_coupons", []))
+
+                if reused_cnt > 0:
+                    batches_used = sorted(set(str(r.get("Batch", "-")) for r in sel_rows if str(r.get("Coupon", "")).strip() in reused_set))
+                    cur_uname = self.current_user.get("username", "unknown") if getattr(self, 'current_user', None) else "unknown"
+                    self.log_msg(
+                        f"[AUDIT REUSE] {reused_cnt} kupon UNUSED dilepas dari kunci riwayat & dimasukkan ke antrean master "
+                        f"(Batch: {', '.join(batches_used)}, User sesi: '{cur_uname}')."
+                    )
+
+                    # Hapus baris yang berhasil di-REUSE dari tree & active_rejected_rows
+                    for iid in sel_iids_snapshot:
+                        row_obj = item_row_map.get(iid)
+                        if row_obj and str(row_obj.get("Coupon", "")).strip() in reused_set:
+                            try:
+                                tree_rej.delete(iid)
+                            except Exception:
+                                pass
+                            reusable_iids.discard(iid)
+                            selected_reuse_iids.discard(iid)
+                            item_row_map.pop(iid, None)
+                            if row_obj in active_rejected_rows:
+                                active_rejected_rows.remove(row_obj)
+
+                    # Perbarui KPI Cards di dialog secara live
+                    state_counts["valid"] += reused_cnt
+                    state_counts["invalid"] = max(0, state_counts["invalid"] - reused_cnt)
+                    lbl_valid_num.config(text=str(state_counts["valid"]))
+                    lbl_invalid_num.config(text=str(state_counts["invalid"]))
+                    _refresh_reuse_controls()
+
+                    # Perbarui seleksi detail panel
+                    rem_children = tree_rej.get_children()
+                    if rem_children:
+                        tree_rej.selection_set(rem_children[0])
+                        tree_rej.focus(rem_children[0])
+                        _on_row_select()
+                    else:
+                        lbl_detail_meta.config(text="")
+                        lbl_detail_val.config(text=tr("msg_upload_success"), fg="#15803d", font=("Segoe UI", 9, "bold"))
+
+                    # Refresh tabel File Upload & selector Print QR
+                    try:
+                        self.refresh_upload_table(refresh_combos=True)
+                        self.populate_po_batch_selectors()
+                    except Exception:
+                        pass
+
+                    messagebox.showinfo(
+                        tr("msg_reuse_success_title"),
+                        tr("msg_reuse_success_body", count=reused_cnt),
+                        parent=dlg
+                    )
+                    return True
+                return False
+
+            if reusable_iids:
+                btn_reuse_unused = tk.Button(
+                    f_bot,
+                    text=tr("btn_reuse_unused", count=0),
+                    font=("Segoe UI", 9, "bold"),
+                    fg="#64748b", bg="#cbd5e1",
+                    activebackground="#b45309", activeforeground="#ffffff",
+                    relief="flat", padx=14, pady=5, cursor="hand2",
+                    state="disabled",
+                    command=_execute_reuse_selected
+                )
+                dlg.btn_reuse_unused = btn_reuse_unused
+                dlg.execute_reuse_selected = _execute_reuse_selected
+                _refresh_reuse_controls()
+
         def _on_dlg_close():
-            if rejected_rows:
+            if active_rejected_rows:
                 if not self.require_admin_authorization("Tutup Ringkasan Penolakan Data Master", parent=dlg):
                     return
             try:
@@ -2128,6 +2355,8 @@ class OmegaBatchApp:
         dlg.protocol("WM_DELETE_WINDOW", _on_dlg_close)
         btn_ok = ttk.Button(f_bot, text="OK", style="Primary.TButton", width=12, command=_on_dlg_close)
         btn_ok.pack(side=tk.RIGHT)
+        if btn_reuse_unused is not None:
+            btn_reuse_unused.pack(side=tk.RIGHT, padx=(0, 8))
         dlg.btn_ok = btn_ok
 
     # ==============================================================

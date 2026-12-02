@@ -79,6 +79,14 @@ TRANSLATIONS = {
         "lbl_rejection_list_title": "Daftar Baris Tidak Sah (Ditolak):",
         "lbl_rejection_detail_title": "Rincian Alasan Penolakan:",
         "lbl_rejection_detail_prompt": "Pilih salah satu baris di atas untuk melihat rincian alasan penolakan secara lengkap.",
+        "col_rejected_select": "Pilih",
+        "btn_select_all_unused": "Pilih Semua UNUSED ({count})",
+        "btn_deselect_all_unused": "Batal Pilih UNUSED ({count})",
+        "btn_reuse_unused": "REUSE UNUSED ({count})",
+        "confirm_reuse_title": "Konfirmasi REUSE Kupon UNUSED",
+        "confirm_reuse_body": "Anda akan menggunakan ulang (REUSE) {count} kupon berstatus UNUSED ke antrean master cetak.\n\nKunci riwayat duplikasi UNUSED untuk kupon terpilih akan dilepas (arsip laporan Excel lama tetap utuh).\n\nApakah kupon ini benar-benar ingin di-REUSE?",
+        "msg_reuse_success_title": "REUSE Berhasil",
+        "msg_reuse_success_body": "{count} kupon UNUSED berhasil di-REUSE dan dimasukkan ke antrean master cetak (READY).",
 
         # --- Tab 1: Operasi Cetak (Main / Cetak QR) ---
         "lbl_select_batch_po": "PILIH BATCH & PO PRODUKSI",
@@ -535,6 +543,14 @@ TRANSLATIONS = {
         "lbl_rejection_list_title": "Rejected Invalid Rows:",
         "lbl_rejection_detail_title": "Rejection Reason Details:",
         "lbl_rejection_detail_prompt": "Select a row above to view the complete rejection reason details.",
+        "col_rejected_select": "Select",
+        "btn_select_all_unused": "Select All UNUSED ({count})",
+        "btn_deselect_all_unused": "Deselect All UNUSED ({count})",
+        "btn_reuse_unused": "REUSE UNUSED ({count})",
+        "confirm_reuse_title": "Confirm REUSE UNUSED Coupons",
+        "confirm_reuse_body": "You are about to REUSE {count} UNUSED coupon(s) into the master print queue.\n\nThe UNUSED duplicate history lock for the selected coupons will be removed (previous Excel report archives remain intact).\n\nAre you sure you want to REUSE these coupons?",
+        "msg_reuse_success_title": "REUSE Successful",
+        "msg_reuse_success_body": "{count} UNUSED coupon(s) were successfully REUSED and added to the master print queue (READY).",
 
         # --- Tab 1: Operasi Cetak (Main / Print QR) ---
         "lbl_select_batch_po": "SELECT PRODUCTION BATCH & PO",
