@@ -6203,14 +6203,14 @@ class OmegaBatchApp:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             if hasattr(socket, 'TCP_KEEPCNT'):
                 try:
-                    # Putuskan soket setelah 2 kali probe gagal (~2-3 detik)
-                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 2)
+                    # Putuskan soket setelah 3 kali probe gagal (~6 detik)
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
                 except Exception:
                     pass
             if hasattr(socket, 'SIO_KEEPALIVE_VALS'):
                 try:
-                    # Windows TCP KeepAlive: aktif (1), idle 1000ms, probe interval 1000ms
-                    sock.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 1000, 1000))
+                    # Windows TCP KeepAlive: aktif (1), idle 3000ms, probe interval 1000ms (~6 detik total)
+                    sock.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 3000, 1000))
                 except Exception:
                     pass
             sock.settimeout(2.5)
