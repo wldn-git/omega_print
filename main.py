@@ -413,7 +413,12 @@ class OmegaBatchApp:
         self.history_records = []
         self.print_cycle = 1 
         self.consecutive_ng_count = 0
+        self.consecutive_ng_has_mismatch = False
         self.cascade_warning_active = False 
+        self.is_resyncing_printer = False
+        self._printer_started_by_resync = False
+        self.printer_cstatus_offset = 0
+        self._spool_idx = 0
         self.current_judgments = 0
         self.expected_total_judgments = 0
         self.pause_requested = False
@@ -3271,6 +3276,12 @@ class OmegaBatchApp:
         self._active_batch_mat = summary.get('material', '-')
         self._live_print_items = []
         self._live_appended_pos = set()
+        self.consecutive_ng_count = 0
+        self.consecutive_ng_has_mismatch = False
+        self.is_resyncing_printer = False
+        self._printer_started_by_resync = False
+        self.printer_cstatus_offset = 0
+        self._spool_idx = 0
         self.batch_completed = False
         self._completion_handling_active = False
         chip_txt = f"SKU: {self._active_batch_sku} | Mat: {self._active_batch_mat} | PO: {po_disp_chip} | Batch: {batch} | Total: {len(df_ready)} Box"
@@ -5785,7 +5796,12 @@ class OmegaBatchApp:
         self.stop_requested = False
         self.pause_requested = False
         self.consecutive_ng_count = 0
+        self.consecutive_ng_has_mismatch = False
         self.cascade_warning_active = False
+        self.is_resyncing_printer = False
+        self._printer_started_by_resync = False
+        self.printer_cstatus_offset = 0
+        self._spool_idx = 0
 
         if self.check_is_simulation():
             self.interlock_alarm_active = False
@@ -5821,10 +5837,14 @@ class OmegaBatchApp:
 
         if not getattr(self, 'pause_requested', False):
             self.pause_requested = True
+            self._printer_started_by_resync = False
             self.log_msg("-> [PAUSE] Operator menjeda pengiriman batch printing...")
             if not self.is_simulation.get():
                 self.send_and_read("STOP")
         else:
+            if getattr(self, 'is_resyncing_printer', False):
+                self.log_msg("[PERINGATAN] Proses Sinkronisasi Printer masih berlangsung. Harap tunggu hingga selesai.")
+                return
             if getattr(self, 'interlock_alarm_active', False) and not getattr(self, 'panel_bypass_mode', False):
                 self.log_msg("[PERINGATAN] Sinyal Emergency Stop (DI 3) masih aktif di PLC. Lepaskan E-Stop terlebih dahulu sebelum melanjutkan.")
                 if not self.require_admin_authorization("Peringatan Emergency Stop Aktif (DI 3)", parent=self.root):
@@ -5846,6 +5866,7 @@ class OmegaBatchApp:
 
             # Reset status Fault & Counter 3x NG khusus 2 kasus (NG 3x berturut-turut & Hardware Disconnect)
             self.consecutive_ng_count = 0
+            self.consecutive_ng_has_mismatch = False
             self.cascade_warning_active = False
             if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
                 self.do_leds[1].config(bg="grey")
@@ -5902,9 +5923,14 @@ class OmegaBatchApp:
                 self._active_alarm_dialogs.clear()
 
             self.pause_requested = False
-            self.log_msg("-> [RESUME] Melanjutkan pengiriman batch printing (Sinyal Fault di-reset ke False)...")
-            if not self.check_is_simulation():
-                self.send_and_read("START")
+            already_started = getattr(self, '_printer_started_by_resync', False)
+            self._printer_started_by_resync = False
+            if already_started:
+                self.log_msg("-> [RESUME] Melanjutkan pengiriman batch printing & motor konveyor (Printer sudah START dari Sinkronisasi)...")
+            else:
+                self.log_msg("-> [RESUME] Melanjutkan pengiriman batch printing (Sinyal Fault di-reset ke False)...")
+                if not self.check_is_simulation():
+                    self.send_and_read("START")
 
         self._sync_pause_button_ui()
         self._sync_conveyor_permissive()
@@ -6135,6 +6161,7 @@ class OmegaBatchApp:
             with self._batch_append_lock:
                 self.batch_completed = False
                 self._live_print_items = list(items_to_print)
+                self._spool_idx = 0
                 self.expected_total_judgments = max(
                     int(getattr(self, 'total_valid_print_data', 0) or 0),
                     len(self._live_print_items)
@@ -6194,17 +6221,25 @@ class OmegaBatchApp:
                                     pass
                 threading.Thread(target=_sim_auto_scan_runner, daemon=True).start()
 
-            spool_idx = 0
             logged_all_sent = False
             send_aborted = False
 
             while not getattr(self, 'stop_requested', False):
+                # Jika sedang pause atau sinkronisasi printer, tunggu sebelum mengambil item berikutnya
+                while getattr(self, 'pause_requested', False) or getattr(self, 'is_resyncing_printer', False):
+                    if getattr(self, 'stop_requested', False):
+                        break
+                    time.sleep(0.2)
+                if getattr(self, 'stop_requested', False):
+                    self.log_msg("-> Pengiriman data dihentikan sebelum selesai.")
+                    break
+
                 next_item = None
                 with self._batch_append_lock:
-                    if spool_idx < len(self._live_print_items):
-                        next_item = self._live_print_items[spool_idx]
-                        idx = spool_idx
-                        spool_idx += 1
+                    if self._spool_idx < len(self._live_print_items):
+                        next_item = self._live_print_items[self._spool_idx]
+                        idx = self._spool_idx
+                        self._spool_idx += 1
 
                 if next_item is None:
                     # Semua item yang ada sejauh ini sudah terkirim ke printer.
@@ -6229,15 +6264,17 @@ class OmegaBatchApp:
                 # 1. Backpressure Control: Tunggu jika antrean in-transit sudah mencapai batas maksimum (mencegah overflow buffer)
                 max_queue = 50 if self.check_is_simulation() else getattr(self, 'max_queue_transit', 3)
                 while len(self.waiting_queue) >= max_queue:
-                    if getattr(self, 'stop_requested', False):
+                    if getattr(self, 'stop_requested', False) or getattr(self, 'is_resyncing_printer', False):
                         break
                     time.sleep(0.15)
 
-                # 2. Pause Handling: Tunggu selama status pause aktif
-                while getattr(self, 'pause_requested', False):
-                    if getattr(self, 'stop_requested', False):
-                        break
-                    time.sleep(0.2)
+                # 2. Pause / Resync Handling: Tunggu selama status pause atau sinkronisasi aktif
+                if getattr(self, 'pause_requested', False) or getattr(self, 'is_resyncing_printer', False):
+                    # Kembalikan item ini ke antrean spooler jika belum terkirim agar sinkronisasi memegang kendali penuh
+                    with self._batch_append_lock:
+                        if self._spool_idx == idx + 1:
+                            self._spool_idx = idx
+                    continue
 
                 if getattr(self, 'stop_requested', False):
                     self.log_msg("-> Pengiriman data dihentikan sebelum selesai.")
@@ -6871,6 +6908,7 @@ class OmegaBatchApp:
         
         if is_ok:
             self.consecutive_ng_count = 0
+            self.consecutive_ng_has_mismatch = False
             self.cascade_warning_active = False
             self.count_ok += 1
             if not self.check_is_simulation():
@@ -6896,8 +6934,15 @@ class OmegaBatchApp:
         else:
             self.count_ng += 1 
             self.consecutive_ng_count += 1
+            is_this_mismatch = (
+                self._is_scan_value_mismatch(s1_str, box_qr) or
+                self._is_scan_value_mismatch(s2_str, box_qr)
+            )
+            if is_this_mismatch:
+                self.consecutive_ng_has_mismatch = True
             if side1_val is not None or side2_val is not None:
-                self.log_msg(f"[FAIL] No.{box_no} (S1: {s1_str} | S2: {s2_str})")
+                mm_tag = " [MISMATCH]" if is_this_mismatch else ""
+                self.log_msg(f"[FAIL]{mm_tag} No.{box_no} (S1: {s1_str} | S2: {s2_str})")
             else:
                 self.log_msg(f"[FAIL] No.{box_no}")
             st_ng_txt = tr("st_qc_ng")
@@ -6919,8 +6964,9 @@ class OmegaBatchApp:
             # Khusus Logic NG:
             # - Jika NG biasa (< 3 berturut-turut): Kirim DO 0 SAJA (Pusher rejector), TIDAK kirim DO 1.
             # - Jika NG 3 kali berturut-turut: Kirim DO 1 SAJA (Fault signal), TIDAK memicu DO 0 (Pusher).
+            #   ver7.1: Bedakan antara 3x FAIL dengan MISMATCH (tawarkan sinkronisasi printer) vs tanpa MISMATCH (cek tinta/head).
             if self.consecutive_ng_count >= 3:
-                self._warn_cascade_ng()
+                self._warn_cascade_ng(has_mismatch=bool(getattr(self, 'consecutive_ng_has_mismatch', False)))
             else:
                 self.schedule_box_rejection(box_no)
 
@@ -7171,13 +7217,274 @@ class OmegaBatchApp:
 
         return True
 
-    def _warn_cascade_ng(self):
-        """Mendeteksi potensi Queue Desynchronization (Cascade NG) saat terjadi 3x NG beruntun (mengirim DO 1 Fault Signal saja)"""
+    def _is_scan_value_mismatch(self, scanned_val, expected_qr) -> bool:
+        """
+        Mengembalikan True jika scanner berhasil membaca kode QR valid namun TIDAK SAMA
+        dengan expected_qr (MISMATCH). Gagal baca / ERROR / Timeout / No Read / Manual FAIL
+        dikembalikan False (bukan mismatch).
+        """
+        val = str(scanned_val or "").strip()
+        exp = str(expected_qr or "").strip()
+        if not val or not exp or exp == "-":
+            return False
+        non_qr_tokens = {
+            "ERROR", "-ERROR-", "NG", "FAIL", "PASS", "OK", "NOREAD", "NO-READ",
+            "(NO READ)", "(TIMEOUT / NO READ)", "(TERLEWAT / NO READ)",
+            "(DILEPAS MANUAL)", "(SCANNER 1 NON-AKTIF)", "(SCANNER 2 NON-AKTIF)", "-"
+        }
+        val_up = val.upper()
+        if val_up in non_qr_tokens or val_up.startswith("("):
+            return False
+        return val != exp
+
+    def _resync_sleep(self, seconds: float):
+        """Helper jeda sekuens sinkronisasi printer (mudah di-override di unit test)."""
+        time.sleep(seconds)
+
+    def show_resync_modal_dialog(self):
+        """Menampilkan modal loading 'SINKRONISASI PRINTER' selama sekuens STOP -> RESET|2 -> CLR -> MFD x3 -> START -> 10s."""
+        if hasattr(self, '_dlg_resync') and self._dlg_resync and self._dlg_resync.winfo_exists():
+            return
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Sinkronisasi Printer & Antrean")
+        dlg.geometry("490x205")
+        dlg.resizable(False, False)
+        dlg.configure(bg="#ffffff")
+        dlg.transient(self.root)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+        dlg.protocol("WM_DELETE_WINDOW", lambda: None)
+
+        try:
+            dlg.update_idletasks()
+            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 245
+            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 102
+            dlg.geometry(f"+{x}+{y}")
+        except Exception:
+            pass
+
+        f_hdr = tk.Frame(dlg, bg="#1e293b", padx=16, pady=10)
+        f_hdr.pack(fill=tk.X)
+        tk.Label(
+            f_hdr, text="SINKRONISASI ULANG PRINTER & ANTREAN",
+            font=("Segoe UI", 11, "bold"), fg="#ffffff", bg="#1e293b"
+        ).pack(anchor="w")
+
+        f_body = tk.Frame(dlg, bg="#ffffff", padx=20, pady=14)
+        f_body.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(
+            f_body, text="Menyamakan ulang buffer printer Omega MX dengan urutan terdepan aplikasi...",
+            font=("Segoe UI", 9), fg="#475569", bg="#ffffff"
+        ).pack(anchor="w", pady=(0, 8))
+
+        c_status = tk.Frame(f_body, bg="#f8fafc", relief="flat", highlightthickness=1, highlightbackground="#cbd5e1", padx=12, pady=8)
+        c_status.pack(fill=tk.X, pady=(0, 8))
+
+        self.lbl_resync_step = tk.Label(
+            c_status, text="Menyiapkan sinkronisasi printer...",
+            font=("Segoe UI", 9, "bold"), fg="#1e3a8a", bg="#f8fafc"
+        )
+        self.lbl_resync_step.pack(anchor="w")
+
+        tk.Label(
+            f_body, text="Harap keluarkan kardus di antara Head Printer & Scanner. Setelah selesai, tekan RESUME.",
+            font=("Segoe UI", 8, "italic"), fg="#64748b", bg="#ffffff"
+        ).pack(anchor="w")
+
+        self._dlg_resync = dlg
+
+    def update_resync_modal_status(self, step_text):
+        """Memperbarui teks tahapan pada modal sinkronisasi printer secara thread-safe."""
+        def _upd():
+            if hasattr(self, 'lbl_resync_step') and self.lbl_resync_step and self.lbl_resync_step.winfo_exists():
+                self.lbl_resync_step.config(text=step_text)
+        self.schedule_gui_callback(_upd)
+
+    def close_resync_modal_dialog(self):
+        """Menutup modal sinkronisasi printer secara thread-safe."""
+        def _close():
+            if hasattr(self, '_dlg_resync') and self._dlg_resync:
+                try:
+                    self._dlg_resync.grab_release()
+                except Exception:
+                    pass
+                try:
+                    self._dlg_resync.destroy()
+                except Exception:
+                    pass
+                self._dlg_resync = None
+        self.schedule_gui_callback(_close)
+
+    def resync_printer_buffer_sequence(self, run_async=True):
+        """
+        Sinkronisasi Ulang Printer & Antrean (ver7.1 - 3x FAIL dengan MISMATCH):
+        Urutan: STOP -> 5s -> RESET|2 -> 1s -> CLR -> 1s -> MFD 3 buffer terdepan -> 1s -> START -> 10s.
+        Setelah selesai, sistem berada di status PAUSED siap operator menekan RESUME (motor konveyor running lagi).
+        """
+        if getattr(self, 'is_resyncing_printer', False):
+            return False
+
+        self.is_resyncing_printer = True
+        self.pause_requested = True
+        self._printer_started_by_resync = False
+        self.set_system_status("PAUSED")
+
+        def _lock_resync_controls():
+            if hasattr(self, 'btn_pause_print'):
+                self.btn_pause_print.config(text=tr("btn_resume"), state="disabled")
+            if hasattr(self, 'btn_stop_print'):
+                self.btn_stop_print.config(state="disabled")
+        self.schedule_gui_callback(_lock_resync_controls)
+        self.schedule_gui_callback(self.show_resync_modal_dialog)
+
+        def _worker_resync():
+            sent_front_qrs = []
+            try:
+                # 1. STOP + tunggu 5 detik
+                self.log_msg("-> [SINKRONISASI PRINTER] 1/5. Menghentikan printer (STOP)...")
+                self.update_resync_modal_status("1/5. Mengirim STOP ke printer (tunggu 5 detik)...")
+                self.send_and_read("STOP")
+                self._resync_sleep(5.0)
+
+                # 2. RESET|2 + tunggu 1 detik (catat offset CSTATUS agar verifikasi akhir tetap akurat)
+                self.log_msg("-> [SINKRONISASI PRINTER] 2/5. Mereset counter printer (RESET|2)...")
+                self.update_resync_modal_status("2/5. Mengirim RESET|2 ke printer (tunggu 1 detik)...")
+                self.send_and_read("RESET|2")
+                self.printer_cstatus_offset = getattr(self, 'printer_cstatus_offset', 0) + getattr(self, 'current_judgments', 0)
+                self._resync_sleep(1.0)
+
+                # 3. CLR + tunggu 1 detik
+                self.log_msg("-> [SINKRONISASI PRINTER] 3/5. Membersihkan buffer memori printer (CLR)...")
+                self.update_resync_modal_status("3/5. Mengirim CLR untuk bersihkan buffer printer (tunggu 1 detik)...")
+                self.send_and_read("CLR")
+                self._resync_sleep(1.0)
+
+                # 4. Siapkan 3 buffer terdepan (sama persis dengan urutan terdepan di aplikasi) & kirim MFD + tunggu 1 detik
+                with self._batch_append_lock:
+                    max_buf = getattr(self, 'max_queue_transit', 3)
+                    front_items = list(self.waiting_queue)
+                    newly_pulled = []
+                    source_items = self._live_print_items if self._live_print_items else list(getattr(self, 'batch_item_keys', []))
+                    cur_spool = getattr(self, '_spool_idx', len(front_items) + getattr(self, 'current_judgments', 0))
+                    while len(front_items) < max_buf and cur_spool < len(source_items):
+                        cand = source_items[cur_spool]
+                        cur_spool += 1
+                        if cand not in front_items:
+                            front_items.append(cand)
+                            newly_pulled.append(cand)
+                    front_items = front_items[:max_buf]
+                    self.waiting_queue = deque(front_items)
+                    self._spool_idx = cur_spool
+
+                self.log_msg(f"-> [SINKRONISASI PRINTER] 4/5. Mengirim {len(front_items)} buffer MFD terdepan ke printer...")
+                self.update_resync_modal_status(f"4/5. Mengirim {len(front_items)} buffer MFD terdepan (tunggu 1 detik)...")
+
+                for b_idx, it in enumerate(front_items, start=1):
+                    row_data = self.table_items_data.get(it)
+                    if row_data:
+                        sku_s = row_data.get('sku', '-')
+                        qr_s = row_data.get('qr', '-')
+                        mat_s = row_data.get('mat', '-')
+                        no_s = row_data.get('no', b_idx)
+                    else:
+                        v = self.tree.item(it)['values']
+                        no_s, sku_s, qr_s, mat_s = v[0], str(v[1]), str(v[2]), str(v[3])
+
+                    mfd_cmd = f"MFD|SKU01:{sku_s}|QRC02:{qr_s}|MAT03:{mat_s}"
+                    self.send_and_read(mfd_cmd)
+                    sent_front_qrs.append(qr_s)
+                    if it in newly_pulled and hasattr(self, 'data_manager'):
+                        try:
+                            self.data_manager.record_single_coupon(qr_s, source_file=getattr(self, 'current_filename', ''))
+                        except Exception:
+                            pass
+                    self.log_msg(f"   -> [SINKRONISASI MFD #{b_idx}] No.{no_s} | Coupon: {qr_s} | SKU: {sku_s}")
+
+                self._resync_sleep(1.0)
+
+                # Sinkronkan tampilan kartu SEDANG DIPROSES dengan kupon #1 buffer baru
+                if front_items:
+                    first_row = self.table_items_data.get(front_items[0], {})
+                    self.update_active_coupon_display(
+                        coupon=first_row.get('qr', '-'),
+                        order=first_row.get('no', getattr(self, 'current_judgments', 0) + 1),
+                        total=getattr(self, 'expected_total_judgments', 0),
+                        batch=getattr(self, 'selected_batch', '-'),
+                        sku=first_row.get('sku', '-'),
+                        material=first_row.get('mat', '-'),
+                        status=tr("status_printing"),
+                        r1="-",
+                        r2="-"
+                    )
+                    self.update_queue_ui()
+
+                # 5. START + tunggu 10 detik warm-up
+                self.log_msg("-> [SINKRONISASI PRINTER] 5/5. Mengirim START & stabilisasi 10 detik...")
+                self.send_and_read("START")
+                for rem_s in range(10, 0, -1):
+                    self.update_resync_modal_status(f"5/5. Printer START — stabilisasi ({rem_s} detik)...")
+                    self._resync_sleep(1.0)
+
+                self._printer_started_by_resync = True
+                self.log_msg(
+                    f"-> [SINKRONISASI SELESAI] Printer & antrean tersinkron ({len(sent_front_qrs)} buffer terdepan: "
+                    f"{', '.join(sent_front_qrs) if sent_front_qrs else '-'}). Tekan RESUME untuk menjalankan motor konveyor."
+                )
+            except Exception as e_resync:
+                self.log_msg(f"[SINKRONISASI ERROR] Gagal menyelesaikan sinkronisasi printer: {e_resync}")
+            finally:
+                self.is_resyncing_printer = False
+                self.consecutive_ng_count = 0
+                self.consecutive_ng_has_mismatch = False
+                self.cascade_warning_active = False
+                self.close_resync_modal_dialog()
+
+                def _finish_ui():
+                    if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
+                        self.do_leds[1].config(bg="grey")
+                    if getattr(self, 'is_printing', False):
+                        self.pause_requested = True
+                        self.set_system_status("PAUSED")
+                        if hasattr(self, 'btn_pause_print'):
+                            self.btn_pause_print.config(text=tr("btn_resume"), state="normal")
+                        if hasattr(self, 'btn_stop_print'):
+                            self.btn_stop_print.config(state="normal")
+                    else:
+                        self.set_system_status("READY")
+                    self._sync_conveyor_permissive()
+
+                self.schedule_gui_callback(_finish_ui)
+
+        if run_async:
+            t = threading.Thread(target=_worker_resync, daemon=True)
+            t.start()
+            self._last_resync_thread = t
+            return t
+        else:
+            _worker_resync()
+            return True
+
+    def _warn_cascade_ng(self, has_mismatch=None):
+        """
+        Penanganan 3x FAIL berturut-turut (ver7.1):
+        - Jika ada minimal 1x MISMATCH: tawarkan Sinkronisasi Ulang Printer (STOP -> 5s -> RESET|2 -> 1s -> CLR -> 1s -> MFD 3 buffer -> 1s -> START -> 10s).
+        - Jika TANPA MISMATCH (gagal baca/ERROR/No Read): beri peringatan potensi tinta kurang / print head miring -> lanjutkan saja via RESUME.
+        """
         if self.cascade_warning_active:
             return
+        if has_mismatch is None:
+            has_mismatch = bool(getattr(self, 'consecutive_ng_has_mismatch', False))
+
         self.cascade_warning_active = True
         self.set_system_status("ALARM")
-        self.log_msg(f"[ALARM DESINKRONISASI] Terdeteksi {self.consecutive_ng_count}x FAIL berturut-turut! Mengirim sinyal Fault (DO 1) ke PLC...")
+        if has_mismatch:
+            self.log_msg(f"[ALARM DESINKRONISASI] Terdeteksi {self.consecutive_ng_count}x FAIL berturut-turut dengan MISMATCH! Mengirim sinyal Fault (DO 1) ke PLC...")
+        else:
+            self.log_msg(f"[ALARM KUALITAS CETAK] Terdeteksi {self.consecutive_ng_count}x FAIL berturut-turut (Tanpa Mismatch / Gagal Baca)! Mengirim sinyal Fault (DO 1) ke PLC...")
         
         # Visual feedback LED DO 1 (Fault Signal) di GUI
         if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
@@ -7192,42 +7499,64 @@ class OmegaBatchApp:
         self._sync_conveyor_permissive()
         
         def _show_dialog():
+            started_resync = False
             try:
-                ans = messagebox.askyesno(
-                    "Peringatan: Potensi Desinkronisasi Antrean",
-                    f"Terdeteksi {self.consecutive_ng_count}x status FAIL berturut-turut pada scanner!\n\n"
-                    "Kemungkinan penyebab:\n"
-                    "1. Ada kardus fisik yang terjatuh atau diangkat operator sebelum scanner.\n"
-                    "2. Antrean data software bergeser (Queue Desync).\n\n"
-                    "Apakah Anda ingin mengeluarkan 1 data terdepan (Koreksi Antrean -1) sekarang agar antrean kembali sinkron?\n"
-                    "(Pilih 'No' jika Anda ingin memeriksa barcode fisik terlebih dahulu)",
-                    parent=self.root
-                )
-                action_name = "Koreksi Antrean (-1) 3x FAIL" if ans else "Abaikan Alarm 3x FAIL"
-                while not self.require_admin_authorization(action_name, parent=self.root):
-                    ans = messagebox.askyesno(
-                        "Peringatan: Potensi Desinkronisasi Antrean",
-                        f"Otorisasi Supervisor/Admin diperlukan untuk menyelesaikan alarm 3x FAIL!\n\n"
-                        f"Terdeteksi {self.consecutive_ng_count}x status FAIL berturut-turut pada scanner.\n\n"
-                        "Apakah Anda ingin mengeluarkan 1 data terdepan (Koreksi Antrean -1)?",
-                        parent=self.root
+                if has_mismatch:
+                    title_mm = "Peringatan: Desinkronisasi Antrean (3x FAIL MISMATCH)"
+                    body_mm = (
+                        f"Terdeteksi {self.consecutive_ng_count}x status FAIL berturut-turut dengan MISMATCH barcode!\n\n"
+                        "Antrean urutan cetak di printer dan aplikasi tidak sinkron (Queue Desync).\n\n"
+                        "Apakah Anda ingin melakukan SINKRONISASI ULANG printer & antrean sekarang?\n"
+                        "(Printer akan di-STOP, RESET|2, CLR, lalu diisi ulang 3 buffer terdepan sesuai aplikasi dan di-START kembali.\n"
+                        "Pastikan kardus fisik di antara Head Printer & Scanner sudah dikosongkan sebelum menekan RESUME.)"
                     )
-                    action_name = "Koreksi Antrean (-1) 3x FAIL" if ans else "Abaikan Alarm 3x FAIL"
+                    ans = messagebox.askyesno(title_mm, body_mm, parent=self.root)
+                    action_name = "Sinkronisasi Printer & Antrean (3x FAIL MISMATCH)" if ans else "Abaikan Sinkronisasi (3x FAIL MISMATCH)"
+                    while not self.require_admin_authorization(action_name, parent=self.root):
+                        ans = messagebox.askyesno(
+                            title_mm,
+                            f"Otorisasi Supervisor/Admin diperlukan untuk menyelesaikan alarm 3x FAIL MISMATCH!\n\n"
+                            "Apakah Anda ingin melakukan SINKRONISASI ULANG printer & antrean sekarang?",
+                            parent=self.root
+                        )
+                        action_name = "Sinkronisasi Printer & Antrean (3x FAIL MISMATCH)" if ans else "Abaikan Sinkronisasi (3x FAIL MISMATCH)"
 
-                if ans:
-                    self.manual_resync_queue(skip_confirm=True)
-            finally:
-                self.cascade_warning_active = False
-                if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
-                    self.do_leds[1].config(bg="grey")
-                if getattr(self, 'is_printing', False):
-                    if getattr(self, 'pause_requested', False):
-                        self.set_system_status("PAUSED")
-                    else:
-                        self.set_system_status("RUNNING")
+                    if ans:
+                        started_resync = True
+                        self.resync_printer_buffer_sequence(run_async=True)
                 else:
-                    self.set_system_status("READY")
-                self._sync_conveyor_permissive()
+                    title_no_mm = "Peringatan Kualitas Cetak / Pembacaan (3x FAIL)"
+                    body_no_mm = (
+                        f"Terdeteksi {self.consecutive_ng_count}x status FAIL berturut-turut (Tanpa Mismatch / Gagal Baca)!\n\n"
+                        "Kemungkinan penyebab:\n"
+                        "1. Tinta cartridge hampir habis, kering, atau nozzle tersumbat.\n"
+                        "2. Posisi Print Head miring, kotor, atau jarak cetak berubah.\n"
+                        "3. Pembacaan kamera scanner Keyence terhalang / pencahayaan kurang.\n\n"
+                        "Urutan antrean tetap aman (tidak perlu sinkronisasi / skip).\n"
+                        "Silakan periksa kondisi tinta & print head, lalu klik tombol RESUME untuk melanjutkan produksi."
+                    )
+                    messagebox.showwarning(title_no_mm, body_no_mm, parent=self.root)
+                    while not self.require_admin_authorization("Konfirmasi Peringatan 3x FAIL (Tanpa Mismatch)", parent=self.root):
+                        messagebox.showwarning(
+                            title_no_mm,
+                            "Otorisasi Supervisor/Admin diperlukan untuk menutup peringatan 3x FAIL (Tanpa Mismatch).",
+                            parent=self.root
+                        )
+            finally:
+                if not started_resync:
+                    self.consecutive_ng_count = 0
+                    self.consecutive_ng_has_mismatch = False
+                    self.cascade_warning_active = False
+                    if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
+                        self.do_leds[1].config(bg="grey")
+                    if getattr(self, 'is_printing', False):
+                        if getattr(self, 'pause_requested', False):
+                            self.set_system_status("PAUSED")
+                        else:
+                            self.set_system_status("RUNNING")
+                    else:
+                        self.set_system_status("READY")
+                    self._sync_conveyor_permissive()
 
         self.root.after(100, _show_dialog)
 
@@ -7342,10 +7671,15 @@ class OmegaBatchApp:
                 self.log_msg("-> [FINALISASI] 1. Memeriksa counter cetak fisik printer (CSTATUS)...")
                 self.update_finalizing_modal_status("1/4. Memeriksa counter cetak fisik printer (CSTATUS)...")
                 current_count = self.get_current_print_count()
-                if current_count >= self.expected_total_judgments:
-                    self.log_msg(f"   [V] PRINTER MATCH! (CSTATUS: {current_count} == Load: {self.expected_total_judgments})")
+                cstatus_offset = int(getattr(self, 'printer_cstatus_offset', 0) or 0)
+                effective_count = (current_count + cstatus_offset) if current_count >= 0 else current_count
+                if effective_count >= self.expected_total_judgments:
+                    if cstatus_offset > 0:
+                        self.log_msg(f"   [V] PRINTER MATCH! (CSTATUS: {current_count} + Offset Resync: {cstatus_offset} == Load: {self.expected_total_judgments})")
+                    else:
+                        self.log_msg(f"   [V] PRINTER MATCH! (CSTATUS: {current_count} == Load: {self.expected_total_judgments})")
                 else:
-                    self.log_msg(f"   [!] WARNING: CSTATUS Mesin ({current_count}) lebih kecil dari target ({self.expected_total_judgments}).")
+                    self.log_msg(f"   [!] WARNING: CSTATUS Mesin ({effective_count}) lebih kecil dari target ({self.expected_total_judgments}).")
 
                 # 4.c Jeda 2.0 detik dari CSTATUS ke STOP
                 self.update_finalizing_modal_status("2/4. Menyiapkan perintah STOP...")
@@ -7883,6 +8217,12 @@ class OmegaBatchApp:
         self.batch_item_keys = []
         self._live_print_items = []
         self._live_appended_pos = set()
+        self.consecutive_ng_count = 0
+        self.consecutive_ng_has_mismatch = False
+        self.is_resyncing_printer = False
+        self._printer_started_by_resync = False
+        self.printer_cstatus_offset = 0
+        self._spool_idx = 0
         self.history_records.clear()
         self.waiting_queue = deque()
         self.table_items_data.clear()
