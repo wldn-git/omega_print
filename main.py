@@ -416,7 +416,6 @@ class OmegaBatchApp:
         self.consecutive_ng_has_mismatch = False
         self.cascade_warning_active = False 
         self.is_resyncing_printer = False
-        self._printer_started_by_resync = False
         self.printer_cstatus_offset = 0
         self._spool_idx = 0
         self.current_judgments = 0
@@ -3279,7 +3278,6 @@ class OmegaBatchApp:
         self.consecutive_ng_count = 0
         self.consecutive_ng_has_mismatch = False
         self.is_resyncing_printer = False
-        self._printer_started_by_resync = False
         self.printer_cstatus_offset = 0
         self._spool_idx = 0
         self.batch_completed = False
@@ -5799,7 +5797,6 @@ class OmegaBatchApp:
         self.consecutive_ng_has_mismatch = False
         self.cascade_warning_active = False
         self.is_resyncing_printer = False
-        self._printer_started_by_resync = False
         self.printer_cstatus_offset = 0
         self._spool_idx = 0
 
@@ -5837,7 +5834,6 @@ class OmegaBatchApp:
 
         if not getattr(self, 'pause_requested', False):
             self.pause_requested = True
-            self._printer_started_by_resync = False
             self.log_msg("-> [PAUSE] Operator menjeda pengiriman batch printing...")
             if not self.is_simulation.get():
                 self.send_and_read("STOP")
@@ -5923,14 +5919,9 @@ class OmegaBatchApp:
                 self._active_alarm_dialogs.clear()
 
             self.pause_requested = False
-            already_started = getattr(self, '_printer_started_by_resync', False)
-            self._printer_started_by_resync = False
-            if already_started:
-                self.log_msg("-> [RESUME] Melanjutkan pengiriman batch printing & motor konveyor (Printer sudah START dari Sinkronisasi)...")
-            else:
-                self.log_msg("-> [RESUME] Melanjutkan pengiriman batch printing (Sinyal Fault di-reset ke False)...")
-                if not self.check_is_simulation():
-                    self.send_and_read("START")
+            self.log_msg("-> [RESUME] Melanjutkan pengiriman batch printing (Sinyal Fault di-reset ke False)...")
+            if not self.check_is_simulation():
+                self.send_and_read("START")
 
         self._sync_pause_button_ui()
         self._sync_conveyor_permissive()
@@ -7322,15 +7313,15 @@ class OmegaBatchApp:
     def resync_printer_buffer_sequence(self, run_async=True):
         """
         Sinkronisasi Ulang Printer & Antrean (ver7.1 - 3x FAIL dengan MISMATCH):
-        Urutan: STOP -> 5s -> RESET|2 -> 1s -> CLR -> 1s -> MFD 3 buffer terdepan -> 1s -> START -> 10s.
-        Setelah selesai, sistem berada di status PAUSED siap operator menekan RESUME (motor konveyor running lagi).
+        Urutan: STOP -> 5s -> RESET|2 -> 1s -> CLR -> 1s -> MFD 3 buffer terdepan -> 1s.
+        Printer tetap posisi STOP (PAUSED) agar operator aman merapikan kardus;
+        ketika tombol RESUME diklik, baru mengirim START ke printer & menjalankan motor konveyor.
         """
         if getattr(self, 'is_resyncing_printer', False):
             return False
 
         self.is_resyncing_printer = True
         self.pause_requested = True
-        self._printer_started_by_resync = False
         self.set_system_status("PAUSED")
 
         def _lock_resync_controls():
@@ -7345,21 +7336,21 @@ class OmegaBatchApp:
             sent_front_qrs = []
             try:
                 # 1. STOP + tunggu 5 detik
-                self.log_msg("-> [SINKRONISASI PRINTER] 1/5. Menghentikan printer (STOP)...")
-                self.update_resync_modal_status("1/5. Mengirim STOP ke printer (tunggu 5 detik)...")
+                self.log_msg("-> [SINKRONISASI PRINTER] 1/4. Menghentikan printer (STOP)...")
+                self.update_resync_modal_status("1/4. Mengirim STOP ke printer (tunggu 5 detik)...")
                 self.send_and_read("STOP")
                 self._resync_sleep(5.0)
 
                 # 2. RESET|2 + tunggu 1 detik (catat offset CSTATUS agar verifikasi akhir tetap akurat)
-                self.log_msg("-> [SINKRONISASI PRINTER] 2/5. Mereset counter printer (RESET|2)...")
-                self.update_resync_modal_status("2/5. Mengirim RESET|2 ke printer (tunggu 1 detik)...")
+                self.log_msg("-> [SINKRONISASI PRINTER] 2/4. Mereset counter printer (RESET|2)...")
+                self.update_resync_modal_status("2/4. Mengirim RESET|2 ke printer (tunggu 1 detik)...")
                 self.send_and_read("RESET|2")
                 self.printer_cstatus_offset = getattr(self, 'printer_cstatus_offset', 0) + getattr(self, 'current_judgments', 0)
                 self._resync_sleep(1.0)
 
                 # 3. CLR + tunggu 1 detik
-                self.log_msg("-> [SINKRONISASI PRINTER] 3/5. Membersihkan buffer memori printer (CLR)...")
-                self.update_resync_modal_status("3/5. Mengirim CLR untuk bersihkan buffer printer (tunggu 1 detik)...")
+                self.log_msg("-> [SINKRONISASI PRINTER] 3/4. Membersihkan buffer memori printer (CLR)...")
+                self.update_resync_modal_status("3/4. Mengirim CLR untuk bersihkan buffer printer (tunggu 1 detik)...")
                 self.send_and_read("CLR")
                 self._resync_sleep(1.0)
 
@@ -7380,8 +7371,8 @@ class OmegaBatchApp:
                     self.waiting_queue = deque(front_items)
                     self._spool_idx = cur_spool
 
-                self.log_msg(f"-> [SINKRONISASI PRINTER] 4/5. Mengirim {len(front_items)} buffer MFD terdepan ke printer...")
-                self.update_resync_modal_status(f"4/5. Mengirim {len(front_items)} buffer MFD terdepan (tunggu 1 detik)...")
+                self.log_msg(f"-> [SINKRONISASI PRINTER] 4/4. Mengirim {len(front_items)} buffer MFD terdepan ke printer...")
+                self.update_resync_modal_status(f"4/4. Mengirim {len(front_items)} buffer MFD terdepan (tunggu 1 detik)...")
 
                 for b_idx, it in enumerate(front_items, start=1):
                     row_data = self.table_items_data.get(it)
@@ -7422,17 +7413,9 @@ class OmegaBatchApp:
                     )
                     self.update_queue_ui()
 
-                # 5. START + tunggu 10 detik warm-up
-                self.log_msg("-> [SINKRONISASI PRINTER] 5/5. Mengirim START & stabilisasi 10 detik...")
-                self.send_and_read("START")
-                for rem_s in range(10, 0, -1):
-                    self.update_resync_modal_status(f"5/5. Printer START — stabilisasi ({rem_s} detik)...")
-                    self._resync_sleep(1.0)
-
-                self._printer_started_by_resync = True
                 self.log_msg(
                     f"-> [SINKRONISASI SELESAI] Printer & antrean tersinkron ({len(sent_front_qrs)} buffer terdepan: "
-                    f"{', '.join(sent_front_qrs) if sent_front_qrs else '-'}). Tekan RESUME untuk menjalankan motor konveyor."
+                    f"{', '.join(sent_front_qrs) if sent_front_qrs else '-'}). Printer posisi STOP — tekan RESUME untuk START printer & menjalankan motor konveyor."
                 )
             except Exception as e_resync:
                 self.log_msg(f"[SINKRONISASI ERROR] Gagal menyelesaikan sinkronisasi printer: {e_resync}")
@@ -7507,8 +7490,8 @@ class OmegaBatchApp:
                         f"Terdeteksi {self.consecutive_ng_count}x status FAIL berturut-turut dengan MISMATCH barcode!\n\n"
                         "Antrean urutan cetak di printer dan aplikasi tidak sinkron (Queue Desync).\n\n"
                         "Apakah Anda ingin melakukan SINKRONISASI ULANG printer & antrean sekarang?\n"
-                        "(Printer akan di-STOP, RESET|2, CLR, lalu diisi ulang 3 buffer terdepan sesuai aplikasi dan di-START kembali.\n"
-                        "Pastikan kardus fisik di antara Head Printer & Scanner sudah dikosongkan sebelum menekan RESUME.)"
+                        "(Printer akan di-STOP, RESET|2, CLR, lalu diisi ulang 3 buffer terdepan sesuai aplikasi.\n"
+                        "Pastikan kardus fisik di antara Head Printer & Scanner sudah dikosongkan, lalu klik RESUME untuk START printer & menjalankan konveyor.)"
                     )
                     ans = messagebox.askyesno(title_mm, body_mm, parent=self.root)
                     action_name = "Sinkronisasi Printer & Antrean (3x FAIL MISMATCH)" if ans else "Abaikan Sinkronisasi (3x FAIL MISMATCH)"
@@ -8220,7 +8203,6 @@ class OmegaBatchApp:
         self.consecutive_ng_count = 0
         self.consecutive_ng_has_mismatch = False
         self.is_resyncing_printer = False
-        self._printer_started_by_resync = False
         self.printer_cstatus_offset = 0
         self._spool_idx = 0
         self.history_records.clear()

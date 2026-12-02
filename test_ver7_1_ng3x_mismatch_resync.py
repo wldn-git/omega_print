@@ -127,8 +127,8 @@ class TestVer71NG3xMismatchResync(unittest.TestCase):
                 self.assertIn("SINKRONISASI", mock_ask.call_args[0][1])
                 mock_resync.assert_called_once()
 
-            # Verifikasi urutan EXACT command & jeda waktu:
-            # STOP -> 5s -> RESET|2 -> 1s -> CLR -> 1s -> MFD #4, #5, #6 -> 1s -> START -> 10x1s (10s)
+            # Verifikasi urutan EXACT command & jeda waktu (Opsi 2 - konsisten dengan PAUSE/RESUME):
+            # STOP -> 5s -> RESET|2 -> 1s -> CLR -> 1s -> MFD #4, #5, #6 -> 1s (belum START!)
             cmds = [val for typ, val in events if typ == "CMD"]
             self.assertEqual(cmds, [
                 "STOP",
@@ -137,10 +137,8 @@ class TestVer71NG3xMismatchResync(unittest.TestCase):
                 "MFD|SKU01:NK6172|QRC02:QR_004|MAT03:MAT_04",
                 "MFD|SKU01:NK6172|QRC02:QR_005|MAT03:MAT_05",
                 "MFD|SKU01:NK6172|QRC02:QR_006|MAT03:MAT_06",
-                "START",
             ])
 
-            # Cek durasi jeda: 5.0s setelah STOP, 1.0s setelah RESET|2, 1.0s setelah CLR, 1.0s setelah MFD x3, total 10.0s setelah START
             expected_events = [
                 ("CMD", "STOP"), ("SLEEP", 5.0),
                 ("CMD", "RESET|2"), ("SLEEP", 1.0),
@@ -149,8 +147,7 @@ class TestVer71NG3xMismatchResync(unittest.TestCase):
                 ("CMD", "MFD|SKU01:NK6172|QRC02:QR_005|MAT03:MAT_05"),
                 ("CMD", "MFD|SKU01:NK6172|QRC02:QR_006|MAT03:MAT_06"),
                 ("SLEEP", 1.0),
-                ("CMD", "START"),
-            ] + [("SLEEP", 1.0)] * 10
+            ]
             self.assertEqual(events, expected_events)
 
             # Verifikasi antrean App sinkron 100% dengan 3 buffer terdepan di printer!
@@ -159,18 +156,17 @@ class TestVer71NG3xMismatchResync(unittest.TestCase):
             self.assertEqual(self.app.lbl_active_coupon_code.cget("text"), "QR_004")
             self.assertEqual(self.app.printer_cstatus_offset, 3)
 
-            # Setelah sinkronisasi, sistem tetap PAUSED menunggu klik RESUME
+            # Setelah sinkronisasi, sistem tetap PAUSED (printer posisi STOP) menunggu klik RESUME
             self.root.update()
             self.assertTrue(self.app.pause_requested)
-            self.assertTrue(self.app._printer_started_by_resync)
             self.assertEqual(self.app.active_sys_status, "PAUSED")
 
-            # Operator klik RESUME -> motor konveyor running (RUNNING) dan TIDAK kirim double START!
+            # Operator klik RESUME -> baru mengirim START ke printer & motor konveyor running (RUNNING)!
             events.clear()
             self.app.toggle_pause_batch()
             self.assertFalse(self.app.pause_requested)
             self.assertEqual(self.app.active_sys_status, "RUNNING")
-            self.assertEqual([val for typ, val in events if typ == "CMD"], [])
+            self.assertEqual([val for typ, val in events if typ == "CMD"], ["START"])
         finally:
             self.app.send_and_read = orig_send
             self.app._resync_sleep = orig_sleep
