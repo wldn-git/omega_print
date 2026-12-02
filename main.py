@@ -402,6 +402,7 @@ class OmegaBatchApp:
         self.waiting_queue = deque() 
         self.ng_list = []            
         self.is_printing = False    
+        self.batch_initialized = False
         self.batch_completed = False 
         self._completion_handling_active = False
         self.history_records = []
@@ -422,6 +423,8 @@ class OmegaBatchApp:
         # --- Master Queue & Filter Variables (ver5.0) ---
         self.selected_po = ""
         self.selected_batch = ""
+        self._all_available_batches = []
+        self._available_batches_for_print = []
         self.active_table_filter = "SEMUA"
         self.raw_master_batch_data = [] 
         self._pending_gui_callbacks = [] 
@@ -2360,14 +2363,151 @@ class OmegaBatchApp:
         dlg.btn_ok = btn_ok
 
     # ==============================================================
-    # HELPER METODE SELEKSI PO & BATCH UNTUK TAB PRINT QR (ver5.0)
+    # HELPER METODE SELEKSI PO & BATCH UNTUK TAB PRINT QR (ver5.0 / ver6.9)
     # ==============================================================
+    def _is_batch_selector_locked(self) -> bool:
+        """Mengembalikan True jika batch sedang berjalan (RUNNING/PAUSED/FINALISASI) atau sudah dikirim/diinisialisasi."""
+        if getattr(self, 'is_printing', False) or getattr(self, 'is_spooling', False):
+            return True
+        if getattr(self, 'batch_initialized', False):
+            return True
+        if getattr(self, 'active_sys_status', '') in ('RUNNING', 'PAUSED', 'DIJEDA', 'FINALISASI'):
+            return True
+        return False
+
+    def _apply_batch_selector_lock(self):
+        """Membekukan seluruh kontrol selektor PO, Batch, Refresh, dan tombol Kirim Batch saat mode berjalan."""
+        if hasattr(self, 'cb_active_po'):
+            self.cb_active_po.config(state="disabled")
+        if hasattr(self, 'cb_active_batch'):
+            self.cb_active_batch.config(state="disabled")
+        if hasattr(self, 'btn_refresh_po_batch'):
+            self.btn_refresh_po_batch.config(state="disabled")
+        if hasattr(self, 'btn_init_batch'):
+            self.btn_init_batch.config(state="disabled")
+
+    def _on_batch_combo_postcommand(self):
+        """Saat dropdown Nomor Batch dibuka: tampilkan daftar penuh jika teks sudah exact match/kosong, atau hasil filter jika sedang mengetik."""
+        if self._is_batch_selector_locked() or not hasattr(self, 'cb_active_batch'):
+            return
+        typed = self.cb_active_batch.get().strip()
+        base_list = list(getattr(self, '_available_batches_for_print', []) or [])
+        all_list = list(getattr(self, '_all_available_batches', []) or [])
+        source = base_list if base_list else all_list
+        if not source:
+            return
+        if not typed:
+            self.cb_active_batch['values'] = source
+            return
+        low = typed.lower()
+        # Jika teks yang ada sudah merupakan batch valid exact-match, tampilkan seluruh opsi agar mudah berpindah batch
+        if any(str(b).strip().lower() == low for b in source):
+            self.cb_active_batch['values'] = source
+        elif all_list and any(str(b).strip().lower() == low for b in all_list):
+            self.cb_active_batch['values'] = all_list
+
+    def _on_batch_combo_keyrelease(self, event=None):
+        """Filter real-time saat operator mengetik Nomor Batch pada Tab Print QR (ver6.9)."""
+        if event is not None:
+            keysym = getattr(event, 'keysym', '')
+            if keysym in (
+                'Up', 'Down', 'Left', 'Right', 'Home', 'End',
+                'Return', 'KP_Enter', 'Tab', 'Escape',
+                'Shift_L', 'Shift_R', 'Control_L', 'Control_R', 'Alt_L', 'Alt_R'
+            ):
+                return
+        if self._is_batch_selector_locked():
+            self._apply_batch_selector_lock()
+            return
+        if not hasattr(self, 'cb_active_batch'):
+            return
+
+        typed = self.cb_active_batch.get().strip()
+        base_list = list(getattr(self, '_available_batches_for_print', []) or [])
+        all_list = list(getattr(self, '_all_available_batches', []) or [])
+        if not all_list:
+            all_list = list(self.cb_active_batch['values']) if self.cb_active_batch['values'] else []
+        if not base_list:
+            base_list = list(all_list)
+
+        if not typed:
+            self.cb_active_batch['values'] = base_list
+            self.selected_batch = ""
+            if hasattr(self, 'btn_init_batch'):
+                self.btn_init_batch.config(state="disabled")
+            if hasattr(self, 'lbl_batch_info_chip'):
+                self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
+            return
+
+        low = typed.lower()
+        filtered = [b for b in base_list if low in str(b).lower()]
+        if not filtered and all_list:
+            filtered = [b for b in all_list if low in str(b).lower()]
+
+        self.cb_active_batch['values'] = filtered
+
+        exact_match = next((b for b in filtered if str(b).strip().lower() == low), None)
+        if exact_match is not None:
+            if self.cb_active_batch.get().strip() != str(exact_match):
+                self.cb_active_batch.set(str(exact_match))
+                try:
+                    self.cb_active_batch.icursor(tk.END)
+                except Exception:
+                    pass
+            self.on_batch_selected()
+        else:
+            self.selected_batch = ""
+            if hasattr(self, 'btn_init_batch'):
+                self.btn_init_batch.config(state="disabled")
+            if hasattr(self, 'lbl_batch_info_chip'):
+                if not filtered:
+                    self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_batch_not_found", batch=typed)))
+                else:
+                    self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
+
+    def _on_batch_combo_commit(self, event=None, allow_single_autocomplete=False):
+        """Menyelesaikan pilihan batch saat operator menekan Enter atau keluar fokus dari kotak ketik Batch."""
+        if self._is_batch_selector_locked():
+            self._apply_batch_selector_lock()
+            return
+        if not hasattr(self, 'cb_active_batch'):
+            return
+
+        typed = self.cb_active_batch.get().strip()
+        if not typed:
+            return
+
+        base_list = list(getattr(self, '_available_batches_for_print', []) or [])
+        all_list = list(getattr(self, '_all_available_batches', []) or [])
+        if not all_list:
+            all_list = list(self.cb_active_batch['values']) if self.cb_active_batch['values'] else []
+        if not base_list:
+            base_list = list(all_list)
+
+        low = typed.lower()
+        filtered = [b for b in base_list if low in str(b).lower()]
+        if not filtered and all_list:
+            filtered = [b for b in all_list if low in str(b).lower()]
+
+        matched = next((b for b in filtered if str(b).strip().lower() == low), None)
+        if matched is None and allow_single_autocomplete and len(filtered) == 1:
+            matched = filtered[0]
+
+        if matched is not None:
+            self.cb_active_batch.set(str(matched))
+            self.on_batch_selected()
+
     def populate_po_batch_selectors(self):
         """Memperbarui dropdown seleksi PO dan Batch untuk Tab Print QR (mendukung PO kosong/null)"""
         if not hasattr(self, 'cb_active_po') or not hasattr(self, 'cb_active_batch'):
             return
+        if self._is_batch_selector_locked():
+            self._apply_batch_selector_lock()
+            return
         pos = self.data_manager.get_available_pos()
         batches = self.data_manager.get_available_batches()
+        self._all_available_batches = list(batches)
+        self._available_batches_for_print = list(batches)
         self.cb_active_po['values'] = pos
         self.cb_active_batch['values'] = batches
 
@@ -2405,12 +2545,18 @@ class OmegaBatchApp:
             return
         if not hasattr(self, 'cb_active_po') or not hasattr(self, 'cb_active_batch'):
             return
+        if self._is_batch_selector_locked():
+            self._apply_batch_selector_lock()
+            return
         self._syncing_po_batch = True
         try:
             po_raw = self.cb_active_po.get().strip()
             po_val = "" if po_raw in ("-", "(Tanpa PO)", "(No PO)") else po_raw
             self.selected_po = po_val
-            batches = self.data_manager.get_available_batches(po=po_val) if po_val else self.data_manager.get_available_batches()
+            all_batches = self.data_manager.get_available_batches()
+            batches = self.data_manager.get_available_batches(po=po_val) if po_val else all_batches
+            self._all_available_batches = list(all_batches)
+            self._available_batches_for_print = list(batches)
             self.cb_active_batch['values'] = batches
             cur_b = self.cb_active_batch.get().strip()
 
@@ -2438,6 +2584,9 @@ class OmegaBatchApp:
             return
         if not hasattr(self, 'cb_active_batch'):
             return
+        if self._is_batch_selector_locked():
+            self._apply_batch_selector_lock()
+            return
         self._syncing_po_batch = True
         try:
             batch_val = self.cb_active_batch.get().strip()
@@ -2452,8 +2601,11 @@ class OmegaBatchApp:
                     if not cur_po or cur_po not in pos:
                         self.cb_active_po.set(pos[0])
                         self.selected_po = pos[0]
-                        self.cb_active_batch['values'] = self.data_manager.get_available_batches(po=pos[0])
-                        self.cb_active_batch.set(batch_val)
+                        po_batches = self.data_manager.get_available_batches(po=pos[0])
+                        self._available_batches_for_print = list(po_batches)
+                        self.cb_active_batch['values'] = po_batches
+                        if self.cb_active_batch.get() != batch_val:
+                            self.cb_active_batch.set(batch_val)
                     else:
                         self.selected_po = cur_po
                 else:
@@ -2473,7 +2625,7 @@ class OmegaBatchApp:
             self._syncing_po_batch = False
 
     def _update_selected_batch_info(self, po_val, batch_val):
-        """Helper untuk memperbarui tampilan info chip dan status tombol Inisialisasi Batch"""
+        """Helper untuk memperbarui tampilan info chip dan status tombol Kirim Batch"""
         po_filter = po_val if po_val and po_val not in ("-", "(Tanpa PO)", "(No PO)") else "-"
         summary = self.data_manager.get_batch_summary(po_filter, batch_val)
         ready_cnt = summary.get('ready', 0)
@@ -2482,15 +2634,23 @@ class OmegaBatchApp:
         if hasattr(self, 'lbl_batch_info_chip'):
             self.lbl_batch_info_chip.config(text=self._format_chip_text(chip_txt, max_len=55))
         if hasattr(self, 'btn_init_batch'):
-            self.btn_init_batch.config(state="normal" if ready_cnt > 0 else "disabled")
+            can_send = (ready_cnt > 0) and (not self._is_batch_selector_locked())
+            self.btn_init_batch.config(state="normal" if can_send else "disabled")
 
     def on_init_batch_clicked(self):
-        """Menampilkan dialog konfirmasi inisialisasi batch cetak (mendukung PO kosong/null)"""
+        """Menampilkan dialog konfirmasi Kirim Batch cetak (mendukung PO kosong/null & terkunci saat running)"""
+        if self._is_batch_selector_locked():
+            self._apply_batch_selector_lock()
+            return
         po_raw = self.cb_active_po.get().strip()
         po = "" if po_raw in ("-", "(Tanpa PO)", "(No PO)") else po_raw
         batch = self.cb_active_batch.get().strip()
         if not batch:
             return
+        all_list = list(getattr(self, '_all_available_batches', []) or [])
+        exact = next((b for b in all_list if str(b).strip().lower() == batch.lower()), None)
+        if exact is not None:
+            batch = str(exact).strip()
         po_filter = po if po else "-"
         summary = self.data_manager.get_batch_summary(po_filter, batch)
         ready_cnt = summary.get('ready', 0)
@@ -2607,11 +2767,9 @@ class OmegaBatchApp:
         if hasattr(self, 'draw_progress_gauge'):
             self.draw_progress_gauge(0, len(df_ready), 0)
 
-        # Nonaktifkan selektor agar operator tidak mengganti batch saat proses berjalan
-        self.cb_active_po.config(state="disabled")
-        self.cb_active_batch.config(state="disabled")
-        self.btn_refresh_po_batch.config(state="disabled")
-        self.btn_init_batch.config(state="disabled")
+        # Nonaktifkan selektor agar operator tidak mengganti/mengirim ulang batch saat proses berjalan
+        self.batch_initialized = True
+        self._apply_batch_selector_lock()
 
         if hasattr(self, 'btn_batch_print'):
             self.btn_batch_print.config(state="normal")
@@ -2801,9 +2959,15 @@ class OmegaBatchApp:
         self.lbl_batch_selector = tk.Label(f_po_batch, text=tr("lbl_batch_selector"), font=("Segoe UI", 8, "bold"), fg="#0f172a", bg="#ffffff")
         self.lbl_batch_selector.pack(side=tk.LEFT, padx=(0, 3))
 
-        self.cb_active_batch = ttk.Combobox(f_po_batch, state="readonly", width=12)
+        self.cb_active_batch = ttk.Combobox(
+            f_po_batch, state="normal", width=14,
+            postcommand=self._on_batch_combo_postcommand
+        )
         self.cb_active_batch.pack(side=tk.LEFT, padx=(0, 6))
         self.cb_active_batch.bind("<<ComboboxSelected>>", self.on_batch_selected)
+        self.cb_active_batch.bind("<KeyRelease>", self._on_batch_combo_keyrelease)
+        self.cb_active_batch.bind("<Return>", lambda e: self._on_batch_combo_commit(e, allow_single_autocomplete=True))
+        self.cb_active_batch.bind("<FocusOut>", lambda e: self._on_batch_combo_commit(e, allow_single_autocomplete=False))
 
         self.btn_refresh_po_batch = ttk.Button(f_po_batch, text=tr("btn_refresh"), style="Toolbar.TButton", command=self.populate_po_batch_selectors)
         self.btn_refresh_po_batch.pack(side=tk.LEFT, padx=(0, 6))
@@ -4908,6 +5072,7 @@ class OmegaBatchApp:
             self.pause_requested = False
 
         # Update status tombol UI & Indikator Sistem
+        self._apply_batch_selector_lock()
         if hasattr(self, 'btn_batch_print'): self.btn_batch_print.config(state="disabled")
         if hasattr(self, 'btn_stop_print'): self.btn_stop_print.config(state="normal")
         if hasattr(self, 'btn_pause_print'): self.btn_pause_print.config(text=tr("btn_pause"), state="normal")
@@ -5162,6 +5327,7 @@ class OmegaBatchApp:
 
                 # Bersihkan tabel & data yang sudah dimuat agar operator siap load baru
                 self.cancel_warmup_lock()
+                self.batch_initialized = False
                 self.df = None
                 self.current_filename = ""
                 self.selected_po = ""
@@ -5171,12 +5337,21 @@ class OmegaBatchApp:
                 self.table_items_data.clear()
                 for it in self.tree.get_children():
                     self.tree.delete(it)
+                if hasattr(self, 'cb_active_po'):
+                    self.cb_active_po.config(state="readonly")
+                if hasattr(self, 'cb_active_batch'):
+                    self.cb_active_batch.config(state="normal")
+                if hasattr(self, 'btn_refresh_po_batch'):
+                    self.btn_refresh_po_batch.config(state="normal")
+                if hasattr(self, 'btn_init_batch'):
+                    self.btn_init_batch.config(state="disabled")
                 if hasattr(self, 'lbl_file_chip'):
                     self.lbl_file_chip.config(text=self._format_chip_text(tr("lbl_no_file")))
                 if hasattr(self, 'draw_progress_gauge'):
                     self.draw_progress_gauge(0, 0, 0)
                 self.waiting_queue.clear()
                 self.update_queue_ui()
+                self.populate_po_batch_selectors()
                 self.log_msg("-> [STOP] Operator membatalkan & mengosongkan data yang dimuat dalam mode Siap Cetak (READY).")
             else:
                 self.cancel_warmup_lock()
@@ -5486,6 +5661,7 @@ class OmegaBatchApp:
         self.is_printing = True
         self.stop_requested = False
         self.pause_requested = False
+        self._apply_batch_selector_lock()
         if hasattr(self, 'btn_batch_print'): self.btn_batch_print.config(state="disabled")
         if hasattr(self, 'btn_stop_print'): self.btn_stop_print.config(state="normal")
         if hasattr(self, 'btn_pause_print'): self.btn_pause_print.config(text=tr("btn_pause"), state="normal")
@@ -6378,6 +6554,7 @@ class OmegaBatchApp:
 
         # Kunci tombol kontrol utama selama proses finalisasi
         def _lock_controls():
+            self._apply_batch_selector_lock()
             if hasattr(self, 'btn_start_print'):
                 self.btn_start_print.config(state="disabled")
             if hasattr(self, 'btn_stop_print'):
@@ -6967,11 +7144,19 @@ class OmegaBatchApp:
         if hasattr(self, 'draw_progress_gauge'):
             self.draw_progress_gauge(0, 0, 0)
 
-        # Pulihkan selektor PO & Batch
+        # Pulihkan selektor PO & Batch (set status non-running lebih dulu sebelum populate)
+        self.is_printing = False
+        self.is_spooling = False
+        self.batch_initialized = False
+        self.stop_requested = False
+        self.pause_requested = False
+        self.batch_completed = True
+        self.set_system_status("READY")
+
         if hasattr(self, 'cb_active_po'):
             self.cb_active_po.config(state="readonly")
         if hasattr(self, 'cb_active_batch'):
-            self.cb_active_batch.config(state="readonly")
+            self.cb_active_batch.config(state="normal")
         if hasattr(self, 'btn_refresh_po_batch'):
             self.btn_refresh_po_batch.config(state="normal")
         if hasattr(self, 'btn_init_batch'):
@@ -6983,19 +7168,12 @@ class OmegaBatchApp:
         if hasattr(self, 'btn_pause_print'):
             self.btn_pause_print.config(text=tr("btn_pause"), state="disabled")
 
-        self.is_printing = False
-        self.is_spooling = False
-        self.stop_requested = False
-        self.pause_requested = False
-        self.batch_completed = True
-
         if hasattr(self, 'lbl_batch_info_chip'):
             self.lbl_batch_info_chip.config(text=self._format_chip_text(tr("lbl_prompt_select_batch")))
 
         self.populate_po_batch_selectors()
         if hasattr(self, 'refresh_upload_table'):
             self.refresh_upload_table()
-        self.set_system_status("READY")
         self.log_msg("-> Layar Print QR dibersihkan dan siap untuk batch berikutnya.")
 
     def save_current_checkpoint(self):
