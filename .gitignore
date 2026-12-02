@@ -33,3 +33,5 @@ Thumbs.db
 .idea/
 data/ink_cache.json
 data/ng_captures/
+data/rejected_upload_history.csv
+data/rejected_uploads/

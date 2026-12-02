@@ -18,6 +18,7 @@ class DataManager:
         self.log_dir = log_dir if log_dir else os.path.join(self.base_dir, "logs")
         self.data_dir = data_dir if data_dir else os.path.join(self.base_dir, "data")
         self.checkpoint_dir = os.path.join(self.history_dir, "checkpoints")
+        self.rejected_uploads_dir = os.path.join(self.data_dir, "rejected_uploads")
         self.config_file = os.path.join(self.data_dir, "config.json")
         self.ink_cache_file = os.path.join(self.data_dir, "ink_cache.json")
 
@@ -25,10 +26,12 @@ class DataManager:
         os.makedirs(self.log_dir, exist_ok=True)
         os.makedirs(self.data_dir, exist_ok=True)
         os.makedirs(self.checkpoint_dir, exist_ok=True)
+        os.makedirs(self.rejected_uploads_dir, exist_ok=True)
         
         self.history_log_file = os.path.join(self.history_dir, "history_summary_log.csv")
         self.coupon_index_file = os.path.join(self.history_dir, "printed_coupons_index.csv")
         self.master_queue_file = os.path.join(self.data_dir, "master_queue.csv")
+        self.rejected_history_file = os.path.join(self.data_dir, "rejected_upload_history.csv")
         self.active_checkpoint_file = os.path.join(self.checkpoint_dir, "active_batch_checkpoint.json")
         self.active_session_file = os.path.join(self.checkpoint_dir, "active_batch_session.json")
         self.bulan_indo = {1:"Januari", 2:"Februari", 3:"Maret", 4:"April", 5:"Mei", 6:"Juni", 
@@ -792,15 +795,280 @@ class DataManager:
     def export_rejected_rows_csv(self, rejected_rows: list, target_filepath: str) -> bool:
         """Menyimpan daftar baris yang ditolak ke file CSV agar dapat diserahkan ke Admin"""
         try:
-            df = pd.DataFrame(rejected_rows)
-            for internal_col in ("Reusable",):
-                if internal_col in df.columns:
-                    df = df.drop(columns=[internal_col])
+            if rejected_rows:
+                df = pd.DataFrame(rejected_rows)
+                for internal_col in ("Reusable",):
+                    if internal_col in df.columns:
+                        df = df.drop(columns=[internal_col])
+            else:
+                df = pd.DataFrame(columns=["Row", "File", "SKU", "Coupon", "Material", "PO", "Batch", "History_Status", "Reason"])
             df.to_csv(target_filepath, index=False, encoding='utf-8')
             return True
         except Exception as e:
             print(f"Error exporting rejected rows: {e}")
             return False
+
+    REJECTED_HISTORY_COLUMNS = [
+        "ID", "Timestamp", "User", "Source_Files",
+        "Loaded", "Valid", "Invalid", "Reused", "CSV_File"
+    ]
+
+    def cleanup_old_rejected_uploads(self, days: int = None) -> int:
+        """
+        Membersihkan riwayat upload invalid & file CSV arsipnya yang umurnya
+        melebihi data retention period (history_retention_days).
+        """
+        removed_count = 0
+        try:
+            if days is None:
+                days = self.get_history_retention_days()
+            days = max(1, int(days))
+            os.makedirs(self.rejected_uploads_dir, exist_ok=True)
+            now_dt = datetime.datetime.now()
+            cutoff_dt = now_dt - datetime.timedelta(days=days)
+            cutoff_epoch = time.time() - (days * 86400)
+
+            retained_csv_names = set()
+            if os.path.exists(self.rejected_history_file) and os.stat(self.rejected_history_file).st_size > 0:
+                df = pd.read_csv(self.rejected_history_file, dtype=str, keep_default_na=False)
+                for col in self.REJECTED_HISTORY_COLUMNS:
+                    if col not in df.columns:
+                        df[col] = ""
+                df = df[self.REJECTED_HISTORY_COLUMNS]
+                if not df.empty:
+                    keep_indices = []
+                    for idx, row in df.iterrows():
+                        ts_val = str(row.get("Timestamp", "")).strip()
+                        dt_val = pd.to_datetime(ts_val, errors='coerce')
+                        csv_name = os.path.basename(str(row.get("CSV_File", "")).strip())
+                        if pd.notna(dt_val) and dt_val.to_pydatetime() < cutoff_dt:
+                            removed_count += 1
+                            if csv_name:
+                                csv_fp = os.path.join(self.rejected_uploads_dir, csv_name)
+                                if os.path.isfile(csv_fp):
+                                    try:
+                                        os.remove(csv_fp)
+                                    except Exception:
+                                        pass
+                        else:
+                            keep_indices.append(idx)
+                            if csv_name:
+                                retained_csv_names.add(csv_name)
+
+                    if removed_count > 0:
+                        df_kept = df.loc[keep_indices].reset_index(drop=True)
+                        df_kept.to_csv(self.rejected_history_file, index=False, encoding='utf-8')
+
+            # Bersihkan file CSV orphan di folder rejected_uploads yang sudah melewati retensi
+            for fname in os.listdir(self.rejected_uploads_dir):
+                if fname in retained_csv_names:
+                    continue
+                fpath = os.path.join(self.rejected_uploads_dir, fname)
+                if os.path.isfile(fpath):
+                    try:
+                        if os.stat(fpath).st_mtime < cutoff_epoch:
+                            os.remove(fpath)
+                    except Exception:
+                        pass
+        except Exception as e:
+            print(f"Error cleaning up old rejected uploads: {e}")
+        return removed_count
+
+    def save_rejected_upload_history(self, summary: dict, username: str = "system", source_files: list = None, timestamp: str = None):
+        """
+        Menyimpan arsip otomatis setiap kali upload menghasilkan baris INVALID.
+        Mengikuti retensi data retention period. Mengembalikan dict metadata arsip atau None jika tidak ada invalid.
+        """
+        if not isinstance(summary, dict):
+            return None
+        rejected_rows = summary.get("rejected_rows") or []
+        if not rejected_rows:
+            return None
+
+        try:
+            os.makedirs(self.rejected_uploads_dir, exist_ok=True)
+            self.cleanup_old_rejected_uploads()
+
+            if timestamp:
+                ts_str = str(timestamp).strip()
+                dt_parsed = pd.to_datetime(ts_str, errors='coerce')
+                stamp = dt_parsed.strftime('%Y%m%d_%H%M%S') if pd.notna(dt_parsed) else datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+            else:
+                now_dt = datetime.datetime.now()
+                ts_str = now_dt.strftime('%Y-%m-%d %H:%M:%S')
+                stamp = now_dt.strftime('%Y%m%d_%H%M%S')
+
+            if source_files:
+                file_names = []
+                for p in source_files:
+                    bn = os.path.basename(str(p).strip())
+                    if bn and bn not in file_names:
+                        file_names.append(bn)
+            else:
+                file_names = []
+                for r in rejected_rows:
+                    bn = os.path.basename(str(r.get("File", "")).strip())
+                    if bn and bn != "-" and bn not in file_names:
+                        file_names.append(bn)
+
+            source_label = ", ".join(file_names) if file_names else "-"
+            raw_slug = os.path.splitext(file_names[0])[0] if file_names else "upload"
+            safe_slug = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in raw_slug).strip("_")[:40] or "upload"
+
+            ms_part = f"{int(time.time() * 1000) % 1000:03d}"
+            hist_id = f"REJ_{stamp}_{ms_part}"
+            csv_filename = f"Rejected_{stamp}_{ms_part}_{safe_slug}.csv"
+            csv_path = os.path.join(self.rejected_uploads_dir, csv_filename)
+            suffix_n = 1
+            while os.path.exists(csv_path):
+                hist_id = f"REJ_{stamp}_{ms_part}_{suffix_n}"
+                csv_filename = f"Rejected_{stamp}_{ms_part}_{suffix_n}_{safe_slug}.csv"
+                csv_path = os.path.join(self.rejected_uploads_dir, csv_filename)
+                suffix_n += 1
+
+            if not self.export_rejected_rows_csv(rejected_rows, csv_path):
+                return None
+
+            entry = {
+                "ID": hist_id,
+                "Timestamp": ts_str,
+                "User": str(username or "system").strip() or "system",
+                "Source_Files": source_label,
+                "Loaded": str(int(summary.get("total_loaded", len(rejected_rows)))),
+                "Valid": str(int(summary.get("valid_count", 0))),
+                "Invalid": str(len(rejected_rows)),
+                "Reused": "0",
+                "CSV_File": csv_filename,
+            }
+
+            df_new = pd.DataFrame([entry], columns=self.REJECTED_HISTORY_COLUMNS)
+            if os.path.exists(self.rejected_history_file) and os.stat(self.rejected_history_file).st_size > 0:
+                df_old = pd.read_csv(self.rejected_history_file, dtype=str, keep_default_na=False)
+                for col in self.REJECTED_HISTORY_COLUMNS:
+                    if col not in df_old.columns:
+                        df_old[col] = ""
+                df_all = pd.concat([df_old[self.REJECTED_HISTORY_COLUMNS], df_new], ignore_index=True)
+            else:
+                df_all = df_new
+            df_all.to_csv(self.rejected_history_file, index=False, encoding='utf-8')
+
+            result = dict(entry)
+            result["CSV_Path"] = csv_path
+            return result
+        except Exception as e:
+            print(f"Error saving rejected upload history: {e}")
+            return None
+
+    def update_rejected_upload_history_after_reuse(self, history_id: str, remaining_rejected_rows: list, valid_count: int, reused_delta: int) -> bool:
+        """Memperbarui catatan arsip riwayat invalid saat sebagian/seluruh kupon UNUSED di-REUSE sebelum popup ditutup."""
+        if not history_id or not os.path.exists(self.rejected_history_file):
+            return False
+        try:
+            df = pd.read_csv(self.rejected_history_file, dtype=str, keep_default_na=False)
+            if df.empty or "ID" not in df.columns:
+                return False
+            for col in self.REJECTED_HISTORY_COLUMNS:
+                if col not in df.columns:
+                    df[col] = ""
+            mask = df["ID"].astype(str).str.strip() == str(history_id).strip()
+            if not mask.any():
+                return False
+
+            idx = df.index[mask][0]
+            try:
+                prev_reused = int(str(df.at[idx, "Reused"]).strip() or "0")
+            except Exception:
+                prev_reused = 0
+
+            df.at[idx, "Valid"] = str(int(valid_count))
+            df.at[idx, "Invalid"] = str(len(remaining_rejected_rows or []))
+            df.at[idx, "Reused"] = str(prev_reused + int(reused_delta))
+            df[self.REJECTED_HISTORY_COLUMNS].to_csv(self.rejected_history_file, index=False, encoding='utf-8')
+
+            csv_name = os.path.basename(str(df.at[idx, "CSV_File"]).strip())
+            if csv_name:
+                csv_path = os.path.join(self.rejected_uploads_dir, csv_name)
+                self.export_rejected_rows_csv(remaining_rejected_rows or [], csv_path)
+            return True
+        except Exception as e:
+            print(f"Error updating rejected upload history after reuse: {e}")
+            return False
+
+    def load_rejected_upload_rows(self, csv_filename_or_path: str) -> list:
+        """Memuat daftar baris invalid dari file CSV arsip sesi upload (read-only)."""
+        if not csv_filename_or_path:
+            return []
+        path_str = str(csv_filename_or_path).strip()
+        if not os.path.isabs(path_str):
+            path_str = os.path.join(self.rejected_uploads_dir, os.path.basename(path_str))
+        if not os.path.isfile(path_str):
+            return []
+        try:
+            if os.stat(path_str).st_size == 0:
+                return []
+            df = pd.read_csv(path_str, dtype=str, keep_default_na=False)
+            if df.empty:
+                return []
+            return df.to_dict("records")
+        except Exception as e:
+            print(f"Error loading rejected upload rows from {path_str}: {e}")
+            return []
+
+    def get_rejected_upload_history(self, search_query: str = "", days: int = None) -> list:
+        """
+        Mengambil daftar riwayat sesi upload yang memiliki data invalid dalam periode retensi.
+        Mendukung pencarian berdasarkan nama file, waktu, user, maupun kode kupon / alasan di dalam CSV arsip.
+        """
+        self.cleanup_old_rejected_uploads(days=days)
+        if not os.path.exists(self.rejected_history_file) or os.stat(self.rejected_history_file).st_size == 0:
+            return []
+        try:
+            df = pd.read_csv(self.rejected_history_file, dtype=str, keep_default_na=False)
+            if df.empty:
+                return []
+            for col in self.REJECTED_HISTORY_COLUMNS:
+                if col not in df.columns:
+                    df[col] = ""
+            df = df[self.REJECTED_HISTORY_COLUMNS]
+            records = df.to_dict("records")
+            records.reverse()  # Terbaru di paling atas
+
+            q = str(search_query or "").strip().lower()
+            result = []
+            for rec in records:
+                csv_name = os.path.basename(str(rec.get("CSV_File", "")).strip())
+                csv_path = os.path.join(self.rejected_uploads_dir, csv_name) if csv_name else ""
+                rec["CSV_Path"] = csv_path
+                if not q:
+                    result.append(rec)
+                    continue
+
+                header_haystack = " ".join([
+                    str(rec.get("Timestamp", "")),
+                    str(rec.get("User", "")),
+                    str(rec.get("Source_Files", "")),
+                    csv_name,
+                ]).lower()
+                if q in header_haystack:
+                    result.append(rec)
+                    continue
+
+                # Cari di dalam isi CSV (Kode Kupon, Batch, PO, Alasan, File)
+                rows = self.load_rejected_upload_rows(csv_path)
+                matched_in_rows = any(
+                    q in str(r.get("Coupon", "")).lower()
+                    or q in str(r.get("File", "")).lower()
+                    or q in str(r.get("Batch", "")).lower()
+                    or q in str(r.get("PO", "")).lower()
+                    or q in str(r.get("Reason", "")).lower()
+                    for r in rows
+                )
+                if matched_in_rows:
+                    result.append(rec)
+            return result
+        except Exception as e:
+            print(f"Error reading rejected upload history: {e}")
+            return []
 
     EXPORT_RECORD_COLUMNS = [
         "ProductSKU", "CouponCode", "MaterialCode", "PO", "Batch",

@@ -1668,6 +1668,12 @@ class OmegaBatchApp:
         )
         self.btn_upload_template.pack(side=tk.LEFT, padx=(0, 6))
 
+        self.btn_rejected_history = ttk.Button(
+            f_actions, text=tr("btn_rejected_history"), style="Toolbar.TButton",
+            cursor="hand2", command=self.open_rejected_history_dialog
+        )
+        self.btn_rejected_history.pack(side=tk.LEFT, padx=(0, 6))
+
         self.btn_clear_queue = ttk.Button(
             f_actions, text=tr("btn_clear_master"), style="Toolbar.TButton",
             cursor="hand2", command=self.on_clear_master_queue
@@ -1855,6 +1861,8 @@ class OmegaBatchApp:
         )
         if files:
             summary = self.data_manager.upload_and_clean_files(list(files))
+            if isinstance(summary, dict):
+                summary["_source_files"] = list(files)
             self.show_upload_validation_dialog(summary)
             self.refresh_upload_table(refresh_combos=True)
             self.populate_po_batch_selectors()
@@ -1874,6 +1882,8 @@ class OmegaBatchApp:
 
             if found_files:
                 summary = self.data_manager.upload_and_clean_files(found_files)
+                if isinstance(summary, dict):
+                    summary["_source_files"] = list(found_files)
                 self.show_upload_validation_dialog(summary)
                 self.refresh_upload_table(refresh_combos=True)
                 self.populate_po_batch_selectors()
@@ -1981,6 +1991,21 @@ class OmegaBatchApp:
 
         # Tabel Baris Ditolak jika ada
         active_rejected_rows = list(summary.get("rejected_rows", []))
+        archived_history_id = summary.get("_archived_history_id")
+        if active_rejected_rows and not archived_history_id and hasattr(self.data_manager, "save_rejected_upload_history"):
+            try:
+                cur_uname = self.current_user.get("username", "system") if getattr(self, 'current_user', None) else "system"
+                archived_entry = self.data_manager.save_rejected_upload_history(
+                    summary,
+                    username=cur_uname,
+                    source_files=summary.get("_source_files")
+                )
+                if isinstance(archived_entry, dict) and archived_entry.get("ID"):
+                    archived_history_id = archived_entry["ID"]
+                    summary["_archived_history_id"] = archived_history_id
+            except Exception as e_arch:
+                print(f"[REJECTED HISTORY ARCHIVE ERROR] {e_arch}")
+        dlg.archived_history_id = archived_history_id
         item_row_map = {}           # iid -> dict baris rejected
         reusable_iids = set()       # iid yang memenuhi syarat REUSE (khusus UNUSED)
         selected_reuse_iids = set() # iid UNUSED yang sedang dicentang
@@ -2305,6 +2330,18 @@ class OmegaBatchApp:
                     lbl_invalid_num.config(text=str(state_counts["invalid"]))
                     _refresh_reuse_controls()
 
+                    # Sinkronkan arsip riwayat invalid di disk setelah REUSE
+                    if archived_history_id and hasattr(self.data_manager, "update_rejected_upload_history_after_reuse"):
+                        try:
+                            self.data_manager.update_rejected_upload_history_after_reuse(
+                                archived_history_id,
+                                active_rejected_rows,
+                                state_counts["valid"],
+                                reused_cnt
+                            )
+                        except Exception as e_upd_arch:
+                            print(f"[REJECTED HISTORY UPDATE ERROR] {e_upd_arch}")
+
                     # Perbarui seleksi detail panel
                     rem_children = tree_rej.get_children()
                     if rem_children:
@@ -2361,6 +2398,372 @@ class OmegaBatchApp:
         if btn_reuse_unused is not None:
             btn_reuse_unused.pack(side=tk.RIGHT, padx=(0, 8))
         dlg.btn_ok = btn_ok
+
+    def open_rejected_history_dialog(self):
+        """
+        Membuka jendela Riwayat Upload Data Invalid (Opsi A - ver6.9):
+        Mode Read-Only + Download Rejected CSV, otomatis mengikuti data retention period.
+        """
+        dlg = tk.Toplevel(self.root)
+        dlg.title(tr("dlg_rejected_history_title"))
+        dlg.geometry("980x650")
+        dlg.minsize(820, 520)
+        dlg.resizable(True, True)
+        dlg.transient(self.root)
+        dlg.grab_set()
+        self._last_rejected_history_dlg = dlg
+
+        container = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=14)
+        container.pack(fill=tk.BOTH, expand=True)
+
+        ret_days = self.data_manager.get_history_retention_days()
+        tk.Label(
+            container, text=tr("dlg_rejected_history_title"),
+            font=("Segoe UI", 12, "bold"), fg="#0f172a", bg="#f8fafc"
+        ).pack(anchor="w", pady=(0, 2))
+        tk.Label(
+            container, text=tr("dlg_rejected_history_sub", days=ret_days),
+            font=("Segoe UI", 9), fg="#64748b", bg="#f8fafc"
+        ).pack(anchor="w", pady=(0, 10))
+
+        # Search Bar (Cari Nama File / Kode Kupon)
+        f_search = tk.Frame(
+            container, bg="#ffffff", relief="flat", bd=0,
+            highlightthickness=1, highlightbackground="#cbd5e1", padx=10, pady=7
+        )
+        f_search.pack(fill=tk.X, pady=(0, 10))
+
+        tk.Label(
+            f_search, text=tr("lbl_rej_search"),
+            font=("Segoe UI", 8, "bold"), fg="#334155", bg="#ffffff"
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        search_var = tk.StringVar(value="")
+        entry_search = ttk.Entry(f_search, textvariable=search_var, width=38)
+        entry_search.pack(side=tk.LEFT, padx=(0, 6))
+
+        lbl_session_count = tk.Label(
+            f_search, text="", font=("Segoe UI", 8, "bold"),
+            fg="#0f766e", bg="#f0fdfa",
+            highlightthickness=1, highlightbackground="#99f6e4", padx=8, pady=2
+        )
+        lbl_session_count.pack(side=tk.RIGHT)
+
+        # Panel Atas: Daftar Sesi Upload Invalid
+        tk.Label(
+            container, text=tr("lbl_rej_sessions"),
+            font=("Segoe UI", 9, "bold"), fg="#0f172a", bg="#f8fafc"
+        ).pack(anchor="w", pady=(0, 4))
+
+        f_sess = tk.Frame(
+            container, bg="#ffffff", relief="flat",
+            highlightthickness=1, highlightbackground="#cbd5e1"
+        )
+        f_sess.pack(fill=tk.BOTH, expand=False, pady=(0, 10))
+
+        sess_cols = ("time", "user", "files", "loaded", "valid", "invalid", "reused")
+        tree_sessions = ttk.Treeview(f_sess, columns=sess_cols, show="headings", height=6)
+        tree_sessions.heading("time", text=tr("col_rej_hist_time"))
+        tree_sessions.heading("user", text=tr("col_rej_hist_user"))
+        tree_sessions.heading("files", text=tr("col_rej_hist_files"))
+        tree_sessions.heading("loaded", text=tr("col_rej_hist_loaded"))
+        tree_sessions.heading("valid", text=tr("col_rej_hist_valid"))
+        tree_sessions.heading("invalid", text=tr("col_rej_hist_invalid"))
+        tree_sessions.heading("reused", text=tr("col_rej_hist_reused"))
+
+        tree_sessions.column("time", width=140, minwidth=120, anchor=tk.CENTER, stretch=False)
+        tree_sessions.column("user", width=95, minwidth=80, anchor=tk.CENTER, stretch=False)
+        tree_sessions.column("files", width=360, minwidth=180, anchor=tk.W, stretch=True)
+        tree_sessions.column("loaded", width=70, minwidth=55, anchor=tk.CENTER, stretch=False)
+        tree_sessions.column("valid", width=70, minwidth=55, anchor=tk.CENTER, stretch=False)
+        tree_sessions.column("invalid", width=70, minwidth=55, anchor=tk.CENTER, stretch=False)
+        tree_sessions.column("reused", width=70, minwidth=55, anchor=tk.CENTER, stretch=False)
+
+        sb_sess_y = ttk.Scrollbar(f_sess, orient="vertical", command=tree_sessions.yview)
+        tree_sessions.configure(yscrollcommand=sb_sess_y.set)
+        sb_sess_y.pack(side=tk.RIGHT, fill=tk.Y)
+        tree_sessions.pack(fill=tk.BOTH, expand=True)
+
+        # Panel Bawah: Detail Baris Invalid (Read-Only)
+        f_det_hdr = tk.Frame(container, bg="#f8fafc")
+        f_det_hdr.pack(fill=tk.X, pady=(0, 4))
+        tk.Label(
+            f_det_hdr, text=tr("lbl_rej_details_tbl"),
+            font=("Segoe UI", 9, "bold"), fg="#b91c1c", bg="#f8fafc"
+        ).pack(side=tk.LEFT)
+        lbl_detail_count = tk.Label(
+            f_det_hdr, text="", font=("Segoe UI", 8), fg="#64748b", bg="#f8fafc"
+        )
+        lbl_detail_count.pack(side=tk.RIGHT)
+
+        f_det_tbl = tk.Frame(
+            container, bg="#ffffff", relief="flat",
+            highlightthickness=1, highlightbackground="#fca5a5"
+        )
+        f_det_tbl.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+
+        det_cols = ("row", "file", "coupon", "hist_status", "reason")
+        tree_detail = ttk.Treeview(f_det_tbl, columns=det_cols, show="headings", height=8)
+        tree_detail.heading("row", text=tr("col_rejected_row"))
+        tree_detail.heading("file", text=tr("col_rejected_file"))
+        tree_detail.heading("coupon", text=tr("col_upload_coupon"))
+        tree_detail.heading("hist_status", text=tr("col_rejected_hist_status"))
+        tree_detail.heading("reason", text=tr("col_rejected_reason"))
+
+        tree_detail.column("row", width=55, minwidth=45, anchor=tk.CENTER, stretch=False)
+        tree_detail.column("file", width=190, minwidth=120, anchor=tk.W, stretch=False)
+        tree_detail.column("coupon", width=130, minwidth=100, anchor=tk.CENTER, stretch=False)
+        tree_detail.column("hist_status", width=105, minwidth=85, anchor=tk.CENTER, stretch=False)
+        tree_detail.column("reason", width=440, minwidth=240, anchor=tk.W, stretch=True)
+
+        tree_detail.tag_configure("hist_ok", foreground="#15803d")
+        tree_detail.tag_configure("hist_ng", foreground="#dc2626")
+        tree_detail.tag_configure("hist_unused", foreground="#b45309")
+
+        sb_det_y = ttk.Scrollbar(f_det_tbl, orient="vertical", command=tree_detail.yview)
+        sb_det_x = ttk.Scrollbar(f_det_tbl, orient="horizontal", command=tree_detail.xview)
+        tree_detail.configure(yscrollcommand=sb_det_y.set, xscrollcommand=sb_det_x.set)
+        sb_det_y.pack(side=tk.RIGHT, fill=tk.Y)
+        sb_det_x.pack(side=tk.BOTTOM, fill=tk.X)
+        tree_detail.pack(fill=tk.BOTH, expand=True)
+
+        # Kotak Rincian Alasan Penolakan (Read-Only)
+        f_reason = tk.Frame(
+            container, bg="#ffffff", relief="flat",
+            highlightthickness=1, highlightbackground="#cbd5e1", padx=12, pady=8
+        )
+        f_reason.pack(fill=tk.X, pady=(0, 10))
+
+        f_reason_hdr = tk.Frame(f_reason, bg="#ffffff")
+        f_reason_hdr.pack(fill=tk.X, pady=(0, 3))
+        tk.Label(
+            f_reason_hdr, text=tr("lbl_rejection_detail_title"),
+            font=("Segoe UI", 9, "bold"), fg="#0f172a", bg="#ffffff"
+        ).pack(side=tk.LEFT)
+        lbl_reason_meta = tk.Label(
+            f_reason_hdr, text="", font=("Segoe UI", 9), fg="#64748b", bg="#ffffff"
+        )
+        lbl_reason_meta.pack(side=tk.LEFT, padx=(10, 0))
+
+        lbl_reason_val = tk.Label(
+            f_reason, text=tr("lbl_rejection_detail_prompt"),
+            font=("Segoe UI", 9), fg="#64748b", bg="#ffffff",
+            justify="left", anchor="w", wraplength=900
+        )
+        lbl_reason_val.pack(fill=tk.X, anchor="w")
+
+        # Footer Buttons (Read-Only: Download Rejected CSV + Close)
+        f_bot = tk.Frame(container, bg="#f8fafc")
+        f_bot.pack(fill=tk.X, pady=(2, 0))
+
+        session_map = {}      # tree_sessions iid -> session record dict
+        current_rows = []     # full rows of selected session
+        selected_session = {"rec": None}
+
+        def _on_detail_select(event=None):
+            sel = tree_detail.selection()
+            if not sel:
+                return
+            vals = tree_detail.item(sel[0]).get("values", [])
+            if len(vals) < 5:
+                return
+            row_num, file_name, coupon_code, hist_status, reason_txt = vals[:5]
+            if i18n.get_lang() == "en":
+                meta_txt = f"Row #{row_num}  |  File: {file_name}  |  Coupon: {coupon_code}  |  History: {hist_status}"
+            else:
+                meta_txt = f"Baris #{row_num}  |  Berkas: {file_name}  |  Kupon: {coupon_code}  |  Riwayat: {hist_status}"
+            lbl_reason_meta.config(text=meta_txt)
+            lbl_reason_val.config(text=str(reason_txt), fg="#b91c1c", font=("Segoe UI", 9, "bold"))
+
+        def _render_session_detail(sess_rec):
+            selected_session["rec"] = sess_rec
+            current_rows.clear()
+            for it in tree_detail.get_children():
+                tree_detail.delete(it)
+            lbl_reason_meta.config(text="")
+
+            if not sess_rec:
+                lbl_detail_count.config(text="")
+                lbl_reason_val.config(text=tr("msg_rej_hist_empty", days=ret_days), fg="#64748b", font=("Segoe UI", 9))
+                btn_download_csv.config(state="disabled")
+                return
+
+            rows = self.data_manager.load_rejected_upload_rows(sess_rec.get("CSV_Path") or sess_rec.get("CSV_File", ""))
+            current_rows.extend(rows)
+
+            if not rows:
+                lbl_detail_count.config(text="0 baris" if i18n.get_lang() == "id" else "0 rows")
+                lbl_reason_val.config(text=tr("msg_rej_hist_all_reused"), fg="#15803d", font=("Segoe UI", 9, "bold"))
+                btn_download_csv.config(state="disabled")
+                return
+
+            # Jika query pencarian cocok di level kupon/alasan, tampilkan baris yang cocok terlebih dahulu
+            q = search_var.get().strip().lower()
+            rows_to_show = rows
+            if q:
+                header_haystack = " ".join([
+                    str(sess_rec.get("Timestamp", "")),
+                    str(sess_rec.get("User", "")),
+                    str(sess_rec.get("Source_Files", "")),
+                ]).lower()
+                if q not in header_haystack:
+                    matched_rows = [
+                        r for r in rows
+                        if q in str(r.get("Coupon", "")).lower()
+                        or q in str(r.get("File", "")).lower()
+                        or q in str(r.get("Batch", "")).lower()
+                        or q in str(r.get("PO", "")).lower()
+                        or q in str(r.get("Reason", "")).lower()
+                    ]
+                    if matched_rows:
+                        rows_to_show = matched_rows
+
+            for r in rows_to_show:
+                h_st = str(r.get("History_Status", r.get("Status", "-"))).strip().upper()
+                if not h_st or h_st == "NAN":
+                    h_st = "-"
+                elif h_st == "OK":
+                    h_st = "PASS"
+                elif h_st == "NG":
+                    h_st = "FAIL"
+
+                tag = ""
+                if h_st == "PASS":
+                    tag = "hist_ok"
+                elif h_st in ("FAIL", "REMOVED"):
+                    tag = "hist_ng"
+                elif h_st == "UNUSED":
+                    tag = "hist_unused"
+
+                tree_detail.insert("", "end", values=(
+                    r.get("Row", "-"),
+                    r.get("File", "-"),
+                    r.get("Coupon", "-"),
+                    h_st,
+                    r.get("Reason", "-")
+                ), tags=(tag,) if tag else ())
+
+            if len(rows_to_show) != len(rows):
+                cnt_txt = f"Menampilkan {len(rows_to_show)} / {len(rows)} baris" if i18n.get_lang() == "id" else f"Showing {len(rows_to_show)} / {len(rows)} rows"
+            else:
+                cnt_txt = f"{len(rows)} baris" if i18n.get_lang() == "id" else f"{len(rows)} rows"
+            lbl_detail_count.config(text=cnt_txt)
+            btn_download_csv.config(state="normal")
+
+            det_children = tree_detail.get_children()
+            if det_children:
+                tree_detail.selection_set(det_children[0])
+                tree_detail.focus(det_children[0])
+                _on_detail_select()
+
+        def _on_session_select(event=None):
+            sel = tree_sessions.selection()
+            if not sel:
+                _render_session_detail(None)
+                return
+            _render_session_detail(session_map.get(sel[0]))
+
+        def _load_sessions(event=None):
+            session_map.clear()
+            for it in tree_sessions.get_children():
+                tree_sessions.delete(it)
+
+            q = search_var.get().strip()
+            sessions = self.data_manager.get_rejected_upload_history(search_query=q)
+            sess_lbl = f"Total Sesi: {len(sessions)}" if i18n.get_lang() == "id" else f"Total Sessions: {len(sessions)}"
+            lbl_session_count.config(text=sess_lbl)
+
+            for rec in sessions:
+                iid = tree_sessions.insert("", "end", values=(
+                    rec.get("Timestamp", "-"),
+                    rec.get("User", "-"),
+                    rec.get("Source_Files", "-"),
+                    rec.get("Loaded", "0"),
+                    rec.get("Valid", "0"),
+                    rec.get("Invalid", "0"),
+                    rec.get("Reused", "0"),
+                ))
+                session_map[iid] = rec
+
+            children = tree_sessions.get_children()
+            if children:
+                tree_sessions.selection_set(children[0])
+                tree_sessions.focus(children[0])
+                _on_session_select()
+            else:
+                _render_session_detail(None)
+
+        def _reset_search():
+            search_var.set("")
+            _load_sessions()
+
+        def _export_selected_csv(target_path=None):
+            if not current_rows:
+                return False
+            sess = selected_session.get("rec") or {}
+            default_fn = os.path.basename(str(sess.get("CSV_File", "")).strip()) or "Baris_Ditolak_Omega.csv"
+            fp = target_path
+            if not fp:
+                fp = filedialog.asksaveasfilename(
+                    parent=dlg,
+                    title="Simpan CSV Baris Ditolak" if i18n.get_lang() == "id" else "Save Rejected Rows CSV",
+                    defaultextension=".csv",
+                    initialfile=default_fn,
+                    filetypes=[("CSV Files", "*.csv")]
+                )
+            if not fp:
+                return False
+            if self.data_manager.export_rejected_rows_csv(current_rows, fp):
+                if not target_path:
+                    msg = f"Daftar baris ditolak berhasil disimpan ke:\n{fp}" if i18n.get_lang() == "id" else f"Rejected rows list saved to:\n{fp}"
+                    title_done = "Sukses" if i18n.get_lang() == "id" else "Success"
+                    messagebox.showinfo(title_done, msg, parent=dlg)
+                return True
+            return False
+
+        btn_search = ttk.Button(f_search, text=tr("btn_rej_search"), style="Toolbar.TButton", command=_load_sessions)
+        btn_search.pack(side=tk.LEFT, padx=(0, 4))
+        btn_reset = ttk.Button(f_search, text=tr("btn_rej_clear_search"), style="Toolbar.TButton", command=_reset_search)
+        btn_reset.pack(side=tk.LEFT)
+        entry_search.bind("<Return>", _load_sessions)
+
+        btn_download_csv = ttk.Button(
+            f_bot, text=tr("btn_export_rejected_csv"),
+            style="Toolbar.TButton", state="disabled", command=_export_selected_csv
+        )
+        btn_download_csv.pack(side=tk.LEFT)
+
+        def _close_dlg():
+            try:
+                dlg.grab_release()
+            except Exception:
+                pass
+            dlg.destroy()
+
+        btn_close = ttk.Button(f_bot, text=tr("btn_close"), style="Primary.TButton", width=12, command=_close_dlg)
+        btn_close.pack(side=tk.RIGHT)
+        dlg.protocol("WM_DELETE_WINDOW", _close_dlg)
+
+        tree_sessions.bind("<<TreeviewSelect>>", _on_session_select)
+        tree_detail.bind("<<TreeviewSelect>>", _on_detail_select)
+
+        def _on_cfg(event=None):
+            if event and event.widget == dlg:
+                lbl_reason_val.config(wraplength=max(500, dlg.winfo_width() - 60))
+        dlg.bind("<Configure>", _on_cfg)
+
+        # Expose referensi untuk unit test
+        dlg.tree_sessions = tree_sessions
+        dlg.tree_detail = tree_detail
+        dlg.entry_search = entry_search
+        dlg.search_var = search_var
+        dlg.btn_download_csv = btn_download_csv
+        dlg.btn_close = btn_close
+        dlg.load_sessions = _load_sessions
+        dlg.export_selected_csv = _export_selected_csv
+        dlg.lbl_reason_val = lbl_reason_val
+
+        _load_sessions()
 
     # ==============================================================
     # HELPER METODE SELEKSI PO & BATCH UNTUK TAB PRINT QR (ver5.0 / ver6.9)
@@ -8762,6 +9165,7 @@ class OmegaBatchApp:
             if hasattr(self, 'btn_upload_files'): self.btn_upload_files.config(text=tr("btn_select_files"))
             if hasattr(self, 'btn_upload_folder'): self.btn_upload_folder.config(text=tr("btn_choose_folder"))
             if hasattr(self, 'btn_upload_template'): self.btn_upload_template.config(text=tr("btn_download_template"))
+            if hasattr(self, 'btn_rejected_history'): self.btn_rejected_history.config(text=tr("btn_rejected_history"))
             if hasattr(self, 'btn_clear_queue'): self.btn_clear_queue.config(text=tr("btn_clear_master"))
             if hasattr(self, 'lbl_retention_badge'):
                 rd = self.data_manager.get_history_retention_days()
