@@ -153,6 +153,24 @@ class TestVer69RejectedUploadHistory(unittest.TestCase):
         self.assertEqual(len(dlg.tree_detail["columns"]), 5)
         self.assertEqual(len(dlg.tree_sessions.get_children()), 2)
 
+        # 3b. Pastikan kotak Cari File / Kupon berupa combobox editable berisi daftar nama file riwayat
+        self.assertEqual(str(dlg.entry_search.cget("state")), "normal")
+        file_options = list(dlg.entry_search["values"])
+        self.assertIn("Batch_12344321.xlsx", file_options)
+        self.assertIn("File_Lain.xlsx", file_options)
+
+        # Ketik sebagian nama file 'File_L' -> daftar dropdown tersaring ke 'File_Lain.xlsx'
+        dlg.search_var.set("File_L")
+        dlg.on_search_keyrelease()
+        self.assertEqual(list(dlg.entry_search["values"]), ["File_Lain.xlsx"])
+
+        # Pilih 'File_Lain.xlsx' -> langsung memfilter sesi ke 1 sesi tersebut, lalu postcommand pulihkan daftar penuh
+        dlg.search_var.set("File_Lain.xlsx")
+        dlg.load_sessions()
+        self.assertEqual(len(dlg.tree_sessions.get_children()), 1)
+        dlg.on_search_postcommand()
+        self.assertEqual(len(list(dlg.entry_search["values"])), 2)
+
         # 4. Cari berdasarkan kode kupon 'CPN_FAIL_01' -> hanya 1 sesi tampil & baris cocok tampil
         dlg.search_var.set("CPN_FAIL_01")
         dlg.load_sessions()

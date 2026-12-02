@@ -2439,7 +2439,46 @@ class OmegaBatchApp:
         ).pack(side=tk.LEFT, padx=(0, 6))
 
         search_var = tk.StringVar(value="")
-        entry_search = ttk.Entry(f_search, textvariable=search_var, width=38)
+        all_source_files = []
+
+        def _refresh_known_files(all_sessions):
+            all_source_files.clear()
+            seen = set()
+            for rec in all_sessions:
+                raw_files = str(rec.get("Source_Files", "")).strip()
+                if not raw_files or raw_files == "-":
+                    continue
+                for part in raw_files.split(","):
+                    fn = part.strip()
+                    if fn and fn != "-" and fn not in seen:
+                        seen.add(fn)
+                        all_source_files.append(fn)
+            entry_search["values"] = list(all_source_files)
+
+        def _on_search_postcommand():
+            typed = search_var.get().strip().lower()
+            if not typed or any(f.lower() == typed for f in all_source_files):
+                entry_search["values"] = list(all_source_files)
+            else:
+                matched = [f for f in all_source_files if typed in f.lower()]
+                entry_search["values"] = matched if matched else list(all_source_files)
+
+        def _on_search_keyrelease(event=None):
+            if event is not None:
+                ks = getattr(event, "keysym", "")
+                if ks in ("Up", "Down", "Left", "Right", "Home", "End", "Return", "KP_Enter", "Tab", "Escape"):
+                    return
+            typed = search_var.get().strip().lower()
+            if not typed:
+                entry_search["values"] = list(all_source_files)
+            else:
+                matched = [f for f in all_source_files if typed in f.lower()]
+                entry_search["values"] = matched
+
+        entry_search = ttk.Combobox(
+            f_search, textvariable=search_var, state="normal", width=42,
+            postcommand=_on_search_postcommand
+        )
         entry_search.pack(side=tk.LEFT, padx=(0, 6))
 
         lbl_session_count = tk.Label(
@@ -2459,10 +2498,10 @@ class OmegaBatchApp:
             container, bg="#ffffff", relief="flat",
             highlightthickness=1, highlightbackground="#cbd5e1"
         )
-        f_sess.pack(fill=tk.BOTH, expand=False, pady=(0, 10))
+        f_sess.pack(fill=tk.BOTH, expand=False, pady=(0, 8))
 
         sess_cols = ("time", "user", "files", "loaded", "valid", "invalid", "reused")
-        tree_sessions = ttk.Treeview(f_sess, columns=sess_cols, show="headings", height=6)
+        tree_sessions = ttk.Treeview(f_sess, columns=sess_cols, show="headings", height=5)
         tree_sessions.heading("time", text=tr("col_rej_hist_time"))
         tree_sessions.heading("user", text=tr("col_rej_hist_user"))
         tree_sessions.heading("files", text=tr("col_rej_hist_files"))
@@ -2484,7 +2523,35 @@ class OmegaBatchApp:
         sb_sess_y.pack(side=tk.RIGHT, fill=tk.Y)
         tree_sessions.pack(fill=tk.BOTH, expand=True)
 
-        # Panel Bawah: Detail Baris Invalid (Read-Only)
+        # Pack footer & detail reason box terlebih dahulu di bawah agar tidak pernah terpotong
+        f_bot = tk.Frame(container, bg="#f8fafc")
+        f_bot.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+
+        f_reason = tk.Frame(
+            container, bg="#ffffff", relief="flat",
+            highlightthickness=1, highlightbackground="#cbd5e1", padx=12, pady=8
+        )
+        f_reason.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+
+        f_reason_hdr = tk.Frame(f_reason, bg="#ffffff")
+        f_reason_hdr.pack(fill=tk.X, pady=(0, 3))
+        tk.Label(
+            f_reason_hdr, text=tr("lbl_rejection_detail_title"),
+            font=("Segoe UI", 9, "bold"), fg="#0f172a", bg="#ffffff"
+        ).pack(side=tk.LEFT)
+        lbl_reason_meta = tk.Label(
+            f_reason_hdr, text="", font=("Segoe UI", 9), fg="#64748b", bg="#ffffff"
+        )
+        lbl_reason_meta.pack(side=tk.LEFT, padx=(10, 0))
+
+        lbl_reason_val = tk.Label(
+            f_reason, text=tr("lbl_rejection_detail_prompt"),
+            font=("Segoe UI", 9), fg="#64748b", bg="#ffffff",
+            justify="left", anchor="w", wraplength=900
+        )
+        lbl_reason_val.pack(fill=tk.X, anchor="w")
+
+        # Panel Tengah-Bawah: Detail Baris Invalid (Read-Only, mengisi ruang tersisa)
         f_det_hdr = tk.Frame(container, bg="#f8fafc")
         f_det_hdr.pack(fill=tk.X, pady=(0, 4))
         tk.Label(
@@ -2500,10 +2567,10 @@ class OmegaBatchApp:
             container, bg="#ffffff", relief="flat",
             highlightthickness=1, highlightbackground="#fca5a5"
         )
-        f_det_tbl.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+        f_det_tbl.pack(fill=tk.BOTH, expand=True)
 
         det_cols = ("row", "file", "coupon", "hist_status", "reason")
-        tree_detail = ttk.Treeview(f_det_tbl, columns=det_cols, show="headings", height=8)
+        tree_detail = ttk.Treeview(f_det_tbl, columns=det_cols, show="headings", height=6)
         tree_detail.heading("row", text=tr("col_rejected_row"))
         tree_detail.heading("file", text=tr("col_rejected_file"))
         tree_detail.heading("coupon", text=tr("col_upload_coupon"))
@@ -2526,35 +2593,6 @@ class OmegaBatchApp:
         sb_det_y.pack(side=tk.RIGHT, fill=tk.Y)
         sb_det_x.pack(side=tk.BOTTOM, fill=tk.X)
         tree_detail.pack(fill=tk.BOTH, expand=True)
-
-        # Kotak Rincian Alasan Penolakan (Read-Only)
-        f_reason = tk.Frame(
-            container, bg="#ffffff", relief="flat",
-            highlightthickness=1, highlightbackground="#cbd5e1", padx=12, pady=8
-        )
-        f_reason.pack(fill=tk.X, pady=(0, 10))
-
-        f_reason_hdr = tk.Frame(f_reason, bg="#ffffff")
-        f_reason_hdr.pack(fill=tk.X, pady=(0, 3))
-        tk.Label(
-            f_reason_hdr, text=tr("lbl_rejection_detail_title"),
-            font=("Segoe UI", 9, "bold"), fg="#0f172a", bg="#ffffff"
-        ).pack(side=tk.LEFT)
-        lbl_reason_meta = tk.Label(
-            f_reason_hdr, text="", font=("Segoe UI", 9), fg="#64748b", bg="#ffffff"
-        )
-        lbl_reason_meta.pack(side=tk.LEFT, padx=(10, 0))
-
-        lbl_reason_val = tk.Label(
-            f_reason, text=tr("lbl_rejection_detail_prompt"),
-            font=("Segoe UI", 9), fg="#64748b", bg="#ffffff",
-            justify="left", anchor="w", wraplength=900
-        )
-        lbl_reason_val.pack(fill=tk.X, anchor="w")
-
-        # Footer Buttons (Read-Only: Download Rejected CSV + Close)
-        f_bot = tk.Frame(container, bg="#f8fafc")
-        f_bot.pack(fill=tk.X, pady=(2, 0))
 
         session_map = {}      # tree_sessions iid -> session record dict
         current_rows = []     # full rows of selected session
@@ -2663,13 +2701,18 @@ class OmegaBatchApp:
                 return
             _render_session_detail(session_map.get(sel[0]))
 
-        def _load_sessions(event=None):
+        def _load_sessions(event=None, refresh_files_dropdown=False):
             session_map.clear()
             for it in tree_sessions.get_children():
                 tree_sessions.delete(it)
 
             q = search_var.get().strip()
-            sessions = self.data_manager.get_rejected_upload_history(search_query=q)
+            if refresh_files_dropdown or not all_source_files:
+                all_sessions_raw = self.data_manager.get_rejected_upload_history(search_query="")
+                _refresh_known_files(all_sessions_raw)
+                sessions = all_sessions_raw if not q else self.data_manager.get_rejected_upload_history(search_query=q)
+            else:
+                sessions = self.data_manager.get_rejected_upload_history(search_query=q)
             sess_lbl = f"Total Sesi: {len(sessions)}" if i18n.get_lang() == "id" else f"Total Sessions: {len(sessions)}"
             lbl_session_count.config(text=sess_lbl)
 
@@ -2695,7 +2738,7 @@ class OmegaBatchApp:
 
         def _reset_search():
             search_var.set("")
-            _load_sessions()
+            _load_sessions(refresh_files_dropdown=True)
 
         def _export_selected_csv(target_path=None):
             if not current_rows:
@@ -2726,6 +2769,8 @@ class OmegaBatchApp:
         btn_reset = ttk.Button(f_search, text=tr("btn_rej_clear_search"), style="Toolbar.TButton", command=_reset_search)
         btn_reset.pack(side=tk.LEFT)
         entry_search.bind("<Return>", _load_sessions)
+        entry_search.bind("<<ComboboxSelected>>", _load_sessions)
+        entry_search.bind("<KeyRelease>", _on_search_keyrelease)
 
         btn_download_csv = ttk.Button(
             f_bot, text=tr("btn_export_rejected_csv"),
@@ -2762,8 +2807,10 @@ class OmegaBatchApp:
         dlg.load_sessions = _load_sessions
         dlg.export_selected_csv = _export_selected_csv
         dlg.lbl_reason_val = lbl_reason_val
+        dlg.on_search_keyrelease = _on_search_keyrelease
+        dlg.on_search_postcommand = _on_search_postcommand
 
-        _load_sessions()
+        _load_sessions(refresh_files_dropdown=True)
 
     # ==============================================================
     # HELPER METODE SELEKSI PO & BATCH UNTUK TAB PRINT QR (ver5.0 / ver6.9)
