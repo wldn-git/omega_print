@@ -42,6 +42,7 @@ a = Analysis(
         'label_renderer',
         'analytics_server',
         'login_dialog',
+        'admin_auth_dialog',
         'user_management_dialog',
     ],
     hookspath=[],
