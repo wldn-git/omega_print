@@ -405,6 +405,11 @@ class OmegaBatchApp:
         self.batch_initialized = False
         self.batch_completed = False 
         self._completion_handling_active = False
+        self._batch_append_lock = threading.Lock()
+        self._live_print_items = []
+        self._live_appended_pos = set()
+        self._active_batch_sku = "-"
+        self._active_batch_mat = "-"
         self.history_records = []
         self.print_cycle = 1 
         self.consecutive_ng_count = 0
@@ -1863,6 +1868,9 @@ class OmegaBatchApp:
             summary = self.data_manager.upload_and_clean_files(list(files))
             if isinstance(summary, dict):
                 summary["_source_files"] = list(files)
+                live_res = self.try_live_append_rows(summary.get("valid_rows", []), source="UPLOAD")
+                if live_res.get("appended_count", 0) > 0:
+                    summary["_live_append_info"] = live_res
             self.show_upload_validation_dialog(summary)
             self.refresh_upload_table(refresh_combos=True)
             self.populate_po_batch_selectors()
@@ -1884,6 +1892,9 @@ class OmegaBatchApp:
                 summary = self.data_manager.upload_and_clean_files(found_files)
                 if isinstance(summary, dict):
                     summary["_source_files"] = list(found_files)
+                    live_res = self.try_live_append_rows(summary.get("valid_rows", []), source="UPLOAD")
+                    if live_res.get("appended_count", 0) > 0:
+                        summary["_live_append_info"] = live_res
                 self.show_upload_validation_dialog(summary)
                 self.refresh_upload_table(refresh_combos=True)
                 self.populate_po_batch_selectors()
@@ -1988,6 +1999,44 @@ class OmegaBatchApp:
 
         dlg.lbl_valid_num = lbl_valid_num
         dlg.lbl_invalid_num = lbl_invalid_num
+
+        # Banner Live Batch Append (ver7.0): tampil jika kupon valid/reuse otomatis masuk ke batch berjalan
+        f_live_banner = tk.Frame(
+            container, bg="#ecfdf5", relief="flat",
+            highlightthickness=1, highlightbackground="#10b981", padx=12, pady=7
+        )
+        lbl_live_append_banner = tk.Label(
+            f_live_banner, text="", font=("Segoe UI", 9, "bold"),
+            fg="#065f46", bg="#ecfdf5", anchor="w", justify="left"
+        )
+        lbl_live_append_banner.pack(fill=tk.X)
+        live_banner_state = {"count": 0, "batch": "", "total": 0, "packed": False}
+
+        def _update_live_append_banner(live_info: dict):
+            if not isinstance(live_info, dict):
+                return
+            add_cnt = int(live_info.get("appended_count", 0))
+            if add_cnt <= 0:
+                return
+            live_banner_state["count"] += add_cnt
+            live_banner_state["batch"] = str(live_info.get("batch", live_banner_state["batch"] or "-"))
+            live_banner_state["total"] = int(live_info.get("new_total", live_banner_state["total"]))
+            lbl_live_append_banner.config(
+                text=tr(
+                    "msg_live_append_banner",
+                    count=live_banner_state["count"],
+                    batch=live_banner_state["batch"],
+                    total=live_banner_state["total"]
+                )
+            )
+            if not live_banner_state["packed"]:
+                f_live_banner.pack(fill=tk.X, pady=(0, 10), after=f_cards)
+                live_banner_state["packed"] = True
+
+        dlg.lbl_live_append_banner = lbl_live_append_banner
+        dlg.f_live_banner = f_live_banner
+        if isinstance(summary.get("_live_append_info"), dict):
+            _update_live_append_banner(summary.get("_live_append_info"))
 
         # Tabel Baris Ditolak jika ada
         active_rejected_rows = list(summary.get("rejected_rows", []))
@@ -2309,10 +2358,13 @@ class OmegaBatchApp:
                         f"(Batch: {', '.join(batches_used)}, User sesi: '{cur_uname}')."
                     )
 
+                    # Kumpulkan objek baris yang berhasil di-REUSE sebelum dihapus dari item_row_map
+                    reused_row_objs = []
                     # Hapus baris yang berhasil di-REUSE dari tree & active_rejected_rows
                     for iid in sel_iids_snapshot:
                         row_obj = item_row_map.get(iid)
                         if row_obj and str(row_obj.get("Coupon", "")).strip() in reused_set:
+                            reused_row_objs.append(dict(row_obj))
                             try:
                                 tree_rej.delete(iid)
                             except Exception:
@@ -2322,6 +2374,11 @@ class OmegaBatchApp:
                             item_row_map.pop(iid, None)
                             if row_obj in active_rejected_rows:
                                 active_rejected_rows.remove(row_obj)
+
+                    # Live Append otomatis jika kupon REUSE memiliki Batch sama dengan batch yang sedang berjalan (ver7.0)
+                    reuse_live_res = self.try_live_append_rows(reused_row_objs, source="REUSE UNUSED")
+                    if reuse_live_res.get("appended_count", 0) > 0:
+                        _update_live_append_banner(reuse_live_res)
 
                     # Perbarui KPI Cards di dialog secara live
                     state_counts["valid"] += reused_cnt
@@ -2359,9 +2416,17 @@ class OmegaBatchApp:
                     except Exception:
                         pass
 
+                    reuse_msg = tr("msg_reuse_success_body", count=reused_cnt)
+                    if reuse_live_res.get("appended_count", 0) > 0:
+                        reuse_msg += tr(
+                            "msg_reuse_live_append_suffix",
+                            count=reuse_live_res["appended_count"],
+                            batch=reuse_live_res["batch"],
+                            total=reuse_live_res["new_total"]
+                        )
                     messagebox.showinfo(
                         tr("msg_reuse_success_title"),
-                        tr("msg_reuse_success_body", count=reused_cnt),
+                        reuse_msg,
                         parent=dlg
                     )
                     return True
@@ -3202,7 +3267,13 @@ class OmegaBatchApp:
         # Update chip keterangan batch
         summary = self.data_manager.get_batch_summary(po_filter, batch)
         po_disp_chip = po_clean if po_clean else "-"
-        chip_txt = f"SKU: {summary['sku']} | Mat: {summary['material']} | PO: {po_disp_chip} | Batch: {batch} | Total: {len(df_ready)} Box"
+        self._active_batch_sku = summary.get('sku', '-')
+        self._active_batch_mat = summary.get('material', '-')
+        self._live_print_items = []
+        self._live_appended_pos = set()
+        self.batch_completed = False
+        self._completion_handling_active = False
+        chip_txt = f"SKU: {self._active_batch_sku} | Mat: {self._active_batch_mat} | PO: {po_disp_chip} | Batch: {batch} | Total: {len(df_ready)} Box"
         if hasattr(self, 'lbl_batch_info_chip'):
             self.lbl_batch_info_chip.config(text=self._format_chip_text(chip_txt, max_len=55))
 
@@ -3228,6 +3299,207 @@ class OmegaBatchApp:
         self.log_msg(f"[BATCH INIT] PO: {po_disp_chip} | Batch: {batch} diinisialisasi ({len(df_ready)} siap cetak).")
         threading.Thread(target=self.auto_start_printer, daemon=True).start()
         self.start_warmup_lock(10)
+
+    def _can_live_append_to_active_batch(self) -> bool:
+        """Mengembalikan True jika ada batch aktif (diinisialisasi atau sedang berjalan) dan belum finalisasi/selesai."""
+        active_batch = str(getattr(self, 'selected_batch', '') or '').strip()
+        if not active_batch:
+            return False
+        if not (getattr(self, 'batch_initialized', False) or getattr(self, 'is_printing', False)):
+            return False
+        if getattr(self, 'batch_completed', False) or getattr(self, 'stop_requested', False):
+            return False
+        if getattr(self, '_completion_handling_active', False):
+            return False
+        if getattr(self, 'active_sys_status', '') in ('FINALISASI', 'STOPPED'):
+            return False
+        return True
+
+    def try_live_append_rows(self, candidate_rows: list, source: str = "UPLOAD") -> dict:
+        """
+        Live Batch Append / Hot Top-Up (ver7.0):
+        Jika user mengunggah atau me-REUSE kupon dengan nomor Batch sama dengan batch yang sedang berjalan
+        (tanpa interlock SKU), kupon baru otomatis masuk ke antrean print yang sedang berjalan dan memperbarui progress.
+        """
+        active_batch = str(getattr(self, 'selected_batch', '') or '').strip()
+        empty_res = {
+            "appended_count": 0,
+            "prev_total": int(getattr(self, 'expected_total_judgments', 0) or 0),
+            "new_total": int(getattr(self, 'expected_total_judgments', 0) or 0),
+            "batch": active_batch,
+            "appended_coupons": []
+        }
+        if not candidate_rows:
+            return empty_res
+
+        lock = getattr(self, '_batch_append_lock', None)
+        if lock is None:
+            lock = threading.Lock()
+            self._batch_append_lock = lock
+
+        new_session_coupons = []
+        appended_coupons = []
+        with lock:
+            if not self._can_live_append_to_active_batch():
+                return empty_res
+
+            active_batch = str(getattr(self, 'selected_batch', '') or '').strip()
+            existing_qrs = {
+                str(v.get('qr', '')).strip()
+                for v in getattr(self, 'table_items_data', {}).values()
+                if v and v.get('qr')
+            }
+
+            matching_rows = []
+            for r in candidate_rows:
+                if not isinstance(r, dict):
+                    continue
+                r_batch = str(r.get("Batch", "") or "").strip()
+                if r_batch != active_batch:
+                    continue
+                qr_val = str(r.get("Coupon", r.get("QR", r.get("CouponCode", ""))) or "").strip()
+                if not qr_val or qr_val in existing_qrs:
+                    continue
+                existing_qrs.add(qr_val)
+                matching_rows.append((r, qr_val))
+
+            if not matching_rows:
+                return empty_res
+
+            if not hasattr(self, 'batch_item_keys') or self.batch_item_keys is None:
+                self.batch_item_keys = []
+            if not hasattr(self, 'raw_master_batch_data') or self.raw_master_batch_data is None:
+                self.raw_master_batch_data = []
+            if not hasattr(self, 'active_batch_items') or self.active_batch_items is None:
+                self.active_batch_items = []
+            if not hasattr(self, '_live_appended_pos') or self._live_appended_pos is None:
+                self._live_appended_pos = set()
+
+            prev_total = int(getattr(self, 'expected_total_judgments', 0) or len(self.batch_item_keys))
+            po_default = str(getattr(self, 'selected_po', '') or '').strip()
+
+            for r, qr_val in matching_rows:
+                next_no = len(self.batch_item_keys) + 1
+                iid = f"batch_{next_no}"
+                while iid in self.table_items_data:
+                    next_no += 1
+                    iid = f"batch_{next_no}"
+
+                row_sku = str(r.get("SKU", r.get("ProductSKU", "-")) or "-").strip() or "-"
+                row_mat = str(r.get("Material", r.get("MaterialCode", "-")) or "-").strip() or "-"
+                row_po = str(r.get("PO", po_default) or "").strip()
+                if row_po in ("-", "nan", "None"):
+                    row_po = ""
+                row_remark = str(r.get("Remark", "") or "").strip()
+                if row_remark in ("-", "nan", "None"):
+                    row_remark = ""
+                row_tgl_gen = str(r.get("Tanggal_Generate", r.get("Tanggal Generate", "")) or "").strip()
+
+                self.batch_item_keys.append(iid)
+                self.table_items_data[iid] = {
+                    'no': next_no,
+                    'sku': row_sku,
+                    'qr': qr_val,
+                    'mat': row_mat,
+                    'po': row_po,
+                    'batch': active_batch,
+                    'remark': row_remark,
+                    'tanggal_generate': row_tgl_gen,
+                    'status': tr("status_waiting"),
+                    'status_key': "status_waiting",
+                    'status_args': {},
+                    'r1': "",
+                    'r2': ""
+                }
+
+                norm_rec = {
+                    "SKU": row_sku,
+                    "Coupon": qr_val,
+                    "Material": row_mat,
+                    "PO": row_po,
+                    "Batch": active_batch,
+                    "Remark": row_remark,
+                    "Tanggal_Generate": row_tgl_gen,
+                    "Status": "READY"
+                }
+                self.raw_master_batch_data.append(norm_rec)
+                self.active_batch_items.append(norm_rec)
+                if getattr(self, 'is_printing', False) or getattr(self, '_live_print_items', None):
+                    self._live_print_items.append(iid)
+
+                if row_po != po_default:
+                    self._live_appended_pos.add(row_po)
+
+                appended_coupons.append(qr_val)
+                new_session_coupons.append({
+                    "no": next_no,
+                    "sku": row_sku,
+                    "qr": qr_val,
+                    "mat": row_mat,
+                    "po": row_po,
+                    "batch": active_batch,
+                    "remark": row_remark,
+                    "tanggal_generate": row_tgl_gen
+                })
+
+            appended_cnt = len(appended_coupons)
+            new_total = prev_total + appended_cnt
+            self.total_load_data = new_total
+            self.total_valid_print_data = new_total
+            self.expected_total_judgments = new_total
+
+            if getattr(self, 'is_printing', False) and hasattr(self, 'data_manager') and hasattr(self.data_manager, 'append_batch_session_coupons'):
+                try:
+                    self.data_manager.append_batch_session_coupons(new_session_coupons, new_total)
+                except Exception as e_sess_app:
+                    print(f"[LIVE APPEND SESSION ERROR] {e_sess_app}")
+
+        # Perbarui tampilan UI secara thread-safe
+        def _upd_ui():
+            try:
+                if hasattr(self, 'stat_total'):
+                    self.stat_total.set(str(new_total))
+                if hasattr(self, 'update_live_stats'):
+                    self.update_live_stats()
+                po_disp_chip = getattr(self, 'selected_po', '') or "-"
+                sku_disp = getattr(self, '_active_batch_sku', '-')
+                mat_disp = getattr(self, '_active_batch_mat', '-')
+                chip_txt = f"SKU: {sku_disp} | Mat: {mat_disp} | PO: {po_disp_chip} | Batch: {active_batch} | Total: {new_total} Box"
+                if hasattr(self, 'lbl_batch_info_chip'):
+                    self.lbl_batch_info_chip.config(text=self._format_chip_text(chip_txt, max_len=55))
+                if hasattr(self, 'lbl_active_coupon_sub'):
+                    cur_order = getattr(self, 'current_judgments', 0) + 1
+                    cur_sku = sku_disp
+                    if getattr(self, 'waiting_queue', None):
+                        front_row = self.table_items_data.get(self.waiting_queue[0], {})
+                        cur_order = front_row.get('no', cur_order)
+                        cur_sku = front_row.get('sku', cur_sku)
+                    elif self.raw_master_batch_data and (cur_order - 1) < len(self.raw_master_batch_data):
+                        cur_sku = self.raw_master_batch_data[cur_order - 1].get('SKU', cur_sku)
+                    self.lbl_active_coupon_sub.config(text=f"Urut #{cur_order}/{new_total} · Batch {active_batch} · SKU {cur_sku}")
+            except Exception as e_ui:
+                print(f"[LIVE APPEND UI ERROR] {e_ui}")
+
+        if threading.current_thread() is threading.main_thread():
+            _upd_ui()
+        else:
+            try:
+                self.root.after(0, _upd_ui)
+            except Exception:
+                pass
+
+        self.log_msg(
+            f"[LIVE APPEND] +{appended_cnt} kupon baru ({source}) otomatis ditambahkan ke Batch {active_batch} "
+            f"yang sedang berjalan (Total: {prev_total} -> {new_total})."
+        )
+
+        return {
+            "appended_count": appended_cnt,
+            "prev_total": prev_total,
+            "new_total": new_total,
+            "batch": active_batch,
+            "appended_coupons": appended_coupons
+        }
 
     def update_active_coupon_display(self, coupon: str, order: int = 1, total: int = 0, batch: str = "-", sku: str = "-", material: str = "-", status: str = None, r1: str = None, r2: str = None):
         """Memperbarui informasi kartu SEDANG DIPROSES (Kupon Aktif Berikutnya) secara thread-safe"""
@@ -5737,6 +6009,8 @@ class OmegaBatchApp:
             if batch_cur:
                 try:
                     self.data_manager.mark_batch_unused(po_cur, batch_cur)
+                    for extra_po in list(getattr(self, '_live_appended_pos', set()) or []):
+                        self.data_manager.mark_batch_unused(extra_po, batch_cur)
                 except Exception as e:
                     print(f"Error marking batch unused in master queue: {e}")
 
@@ -5856,10 +6130,15 @@ class OmegaBatchApp:
                 pass
 
     def _worker_batch_print(self, items_to_print):
-        """Looping pencetakan batch di background thread dengan Flow Control (Backpressure) & Auto-Recovery"""
+        """Looping pencetakan batch di background thread dengan Flow Control (Backpressure), Live Append (ver7.0) & Auto-Recovery"""
         try:
-            self.batch_completed = False
-            self.expected_total_judgments = getattr(self, 'total_valid_print_data', len(items_to_print))
+            with self._batch_append_lock:
+                self.batch_completed = False
+                self._live_print_items = list(items_to_print)
+                self.expected_total_judgments = max(
+                    int(getattr(self, 'total_valid_print_data', 0) or 0),
+                    len(self._live_print_items)
+                )
             self.current_judgments = self.count_ok + self.count_ng
 
             # Inisialisasi Write-Ahead Session Journaling (ver6.0)
@@ -5872,7 +6151,11 @@ class OmegaBatchApp:
                             "no": row_item.get('no', 0),
                             "sku": str(row_item.get('sku', '-')),
                             "qr": str(row_item.get('qr', '-')),
-                            "mat": str(row_item.get('mat', '-'))
+                            "mat": str(row_item.get('mat', '-')),
+                            "po": str(row_item.get('po', '')),
+                            "batch": str(row_item.get('batch', getattr(self, 'selected_batch', '-'))),
+                            "remark": str(row_item.get('remark', '')),
+                            "tanggal_generate": str(row_item.get('tanggal_generate', ''))
                         })
                     elif hasattr(self, 'tree') and itm in self.tree.get_children():
                         v = self.tree.item(itm)['values']
@@ -5911,7 +6194,38 @@ class OmegaBatchApp:
                                     pass
                 threading.Thread(target=_sim_auto_scan_runner, daemon=True).start()
 
-            for idx, item in enumerate(items_to_print):
+            spool_idx = 0
+            logged_all_sent = False
+            send_aborted = False
+
+            while not getattr(self, 'stop_requested', False):
+                next_item = None
+                with self._batch_append_lock:
+                    if spool_idx < len(self._live_print_items):
+                        next_item = self._live_print_items[spool_idx]
+                        idx = spool_idx
+                        spool_idx += 1
+
+                if next_item is None:
+                    # Semua item yang ada sejauh ini sudah terkirim ke printer.
+                    # Tunggu selama masih ada kardus in-transit di waiting_queue;
+                    # jika ada Live Batch Append masuk sebelum kardus terakhir dinilai, loop otomatis lanjut kirim!
+                    if self.waiting_queue and not getattr(self, 'batch_completed', False):
+                        if not logged_all_sent:
+                            self.log_msg("-> Semua data batch telah terkirim ke printer. Menunggu proses scan/judgement kardus terakhir...")
+                            logged_all_sent = True
+                        time.sleep(0.25)
+                        if self.check_is_simulation() and self.check_is_auto_judge_sim():
+                            try:
+                                self.root.after(0, lambda: self.simulate_judge(True))
+                            except Exception:
+                                pass
+                        continue
+                    break
+
+                logged_all_sent = False
+                item = next_item
+
                 # 1. Backpressure Control: Tunggu jika antrean in-transit sudah mencapai batas maksimum (mencegah overflow buffer)
                 max_queue = 50 if self.check_is_simulation() else getattr(self, 'max_queue_transit', 3)
                 while len(self.waiting_queue) >= max_queue:
@@ -6023,9 +6337,12 @@ class OmegaBatchApp:
                         reply = self.send_and_read(mfd_payload)
                         if reply is None or reply.startswith("ERROR_CONN:") or reply.startswith("ERR") or "ERROR" in reply.upper():
                             self.log_msg(f"[ERROR FATAL] Tetap gagal mengirim data No.{item_no} (Respon: {reply}). Menghentikan batch.")
+                            send_aborted = True
                             break
+                        send_success = True
 
                 if not send_success:
+                    send_aborted = True
                     break
 
                 # 4. Tambahkan ke waiting_queue software HANYA setelah data berhasil diterima printer!
@@ -6069,22 +6386,13 @@ class OmegaBatchApp:
 
                 time.sleep(0.4) # Jeda antar-cetak terkontrol
 
-            if not getattr(self, 'stop_requested', False):
-                self.log_msg("-> Semua data batch telah terkirim ke printer. Menunggu proses scan/judgement kardus terakhir...")
-                # Tunggu hingga semua kardus di waiting_queue selesai dinilai oleh scanner sebelum mengubah layar printer ke COMPLETE
-                while self.waiting_queue and not getattr(self, 'stop_requested', False):
-                    time.sleep(0.3)
-                    if self.check_is_simulation() and self.check_is_auto_judge_sim():
-                        try:
-                            self.root.after(0, lambda: self.simulate_judge(True))
-                        except Exception:
-                            pass
-
-                if not getattr(self, 'stop_requested', False):
-                    self.log_msg("-> Seluruh kardus selesai dinilai. Mengatur Layar Printer ke Tampilan COMPLETE...")
-                    complete_payload = "MFD|SKU01:COMPLETE|QRC02:Semua QR Terkirim|MAT03:xxxxxxxxx"
-                    self.send_and_read(complete_payload)
-                    self.log_msg("INFO: Menunggu proses finalisasi batch...")
+            if not getattr(self, 'stop_requested', False) and not send_aborted:
+                if not logged_all_sent:
+                    self.log_msg("-> Semua data batch telah terkirim ke printer. Menunggu proses scan/judgement kardus terakhir...")
+                self.log_msg("-> Seluruh kardus selesai dinilai. Mengatur Layar Printer ke Tampilan COMPLETE...")
+                complete_payload = "MFD|SKU01:COMPLETE|QRC02:Semua QR Terkirim|MAT03:xxxxxxxxx"
+                self.send_and_read(complete_payload)
+                self.log_msg("INFO: Menunggu proses finalisasi batch...")
 
         except Exception as e:
             self.log_msg(f"ERROR saat proses cetak batch: {e}")
@@ -6703,8 +7011,12 @@ class OmegaBatchApp:
                 daemon=True
             ).start()
         
-        # JIKA JUMLAH SCAN == JUMLAH DATA YANG DIKIRIM (LOAD)
-        if self.current_judgments >= self.expected_total_judgments:
+        # JIKA JUMLAH SCAN == JUMLAH DATA YANG DIKIRIM (LOAD) (Atomik dengan _batch_append_lock)
+        with self._batch_append_lock:
+            should_finalize = (self.current_judgments >= self.expected_total_judgments)
+            if should_finalize:
+                self.batch_completed = True
+        if should_finalize:
             self.finalize_batch()
 
     def manual_resync_queue(self, skip_confirm=False):
@@ -6850,7 +7162,11 @@ class OmegaBatchApp:
         }
         self.save_current_checkpoint()
 
-        if self.current_judgments >= self.expected_total_judgments:
+        with self._batch_append_lock:
+            should_finalize = (self.current_judgments >= self.expected_total_judgments)
+            if should_finalize:
+                self.batch_completed = True
+        if should_finalize:
             self.finalize_batch()
 
         return True
@@ -7226,10 +7542,12 @@ class OmegaBatchApp:
                                 self.log_msg(f"[API WARNING] Gagal sinkronisasi batch ke Sistem Utama: {res}")
                         threading.Thread(target=_send_batch_api, daemon=True).start()
 
-                    # Hapus data batch yang selesai dari antrean master (mendukung PO null)
+                    # Hapus data batch yang selesai dari antrean master (mendukung PO null & PO tambahan dari Live Append)
                     if batch_cur:
                         try:
                             self.data_manager.clear_master_items(po=(po_cur if po_cur else "-"), batch=batch_cur)
+                            for extra_po in list(getattr(self, '_live_appended_pos', set()) or []):
+                                self.data_manager.clear_master_items(po=(extra_po if extra_po else "-"), batch=batch_cur)
                             self.log_msg(f"-> [MASTER QUEUE] Batch {batch_cur} (PO: {po_cur if po_cur else '-'}) berhasil disinkronisasi & dihapus dari antrean master.")
                         except Exception as e_del:
                             self.log_msg(f"-> [MASTER QUEUE WARNING] Gagal menghapus batch dari antrean: {e_del}")
@@ -7559,9 +7877,12 @@ class OmegaBatchApp:
         self.selected_batch = ""
         self.total_load_data = 0
         self.total_valid_print_data = 0
+        self.expected_total_judgments = 0
         self.raw_master_batch_data = []
         self.active_batch_items = []
         self.batch_item_keys = []
+        self._live_print_items = []
+        self._live_appended_pos = set()
         self.history_records.clear()
         self.waiting_queue = deque()
         self.table_items_data.clear()

@@ -1539,6 +1539,24 @@ class DataManager:
             print(f"[SESSION ERROR] Gagal append record sesi: {e}")
             return False
 
+    def append_batch_session_coupons(self, new_raw_coupons: list, new_total_target: int) -> bool:
+        """Memperbarui jurnal sesi aktif saat terjadi Live Batch Append (ver7.0) agar Crash Recovery akurat."""
+        try:
+            session = self.get_active_batch_session()
+            if not session:
+                return False
+            if "raw_coupons" not in session or not isinstance(session["raw_coupons"], list):
+                session["raw_coupons"] = []
+            if new_raw_coupons:
+                session["raw_coupons"].extend(new_raw_coupons)
+            session["total_target"] = int(new_total_target)
+            session["last_updated"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            self._save_session_atomic(session)
+            return True
+        except Exception as e:
+            print(f"[SESSION ERROR] Gagal append kupon sesi live: {e}")
+            return False
+
     def _save_session_atomic(self, session_data: dict):
         """Menulis file sesi secara aman dan cepat (atomic rename)"""
         temp_file = os.path.join(self.checkpoint_dir, f"temp_session_{os.getpid()}_{int(time.time()*1000)}.json")
