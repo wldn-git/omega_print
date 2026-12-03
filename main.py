@@ -7380,6 +7380,11 @@ class OmegaBatchApp:
                             newly_pulled.append(cand)
                     front_items = front_items[:max_buf]
                     self.waiting_queue = deque(front_items)
+                    # Kembalikan pointer spooler tepat setelah item terakhir di 3 buffer terdepan
+                    # agar item yang sebelumnya terlanjur masuk waiting_queue (mis. Mode Simulasi max_queue=50)
+                    # TIDAK ter-skip / hilang menjadi UNUSED!
+                    if front_items and front_items[-1] in source_items:
+                        cur_spool = source_items.index(front_items[-1]) + 1
                     self._spool_idx = cur_spool
 
                 self.log_msg(f"-> [SINKRONISASI PRINTER] 4/4. Mengirim {len(front_items)} buffer MFD terdepan ke printer...")

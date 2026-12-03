@@ -277,6 +277,51 @@ class TestVer71NG3xMismatchResync(unittest.TestCase):
             self.assertEqual(self.app.consecutive_ng_count, 2)
             self.assertTrue(self.app.consecutive_ng_has_mismatch)
 
+    def test_07_resync_rewinds_spool_idx_so_no_coupons_are_skipped(self):
+        """
+        Regresi bug ver7.1 (Mode Simulasi max_queue=50):
+        Saat waiting_queue berisi >3 item (mis. #11..#21, _spool_idx=21) lalu sinkronisasi memangkas
+        ke 3 buffer terdepan (#11, #12, #13), pointer _spool_idx WAJIB mundur ke 13 (tepat sebelum #14)
+        sehingga #14..#21 tidak ter-skip dan tidak menjadi UNUSED.
+        """
+        keys = []
+        self.app.table_items_data.clear()
+        self.app.raw_master_batch_data = []
+        for i in range(1, 24):
+            iid = f"batch_{i}"
+            keys.append(iid)
+            self.app.table_items_data[iid] = {
+                "no": i, "sku": "NK6172", "qr": f"QR_{i:03d}", "mat": f"MAT_{i:02d}",
+                "po": "", "batch": "12344321", "remark": "", "tanggal_generate": "03-12-2026",
+                "status": "MENUNGGU", "status_key": "status_waiting", "status_args": {}, "r1": "", "r2": ""
+            }
+            self.app.raw_master_batch_data.append({
+                "SKU": "NK6172", "Coupon": f"QR_{i:03d}", "Material": f"MAT_{i:02d}", "PO": "", "Batch": "12344321"
+            })
+        self.app.selected_batch = "12344321"
+        self.app.batch_item_keys = list(keys)
+        self.app._live_print_items = list(keys)
+        self.app.expected_total_judgments = 23
+        self.app.total_valid_print_data = 23
+        self.app.current_judgments = 10
+        self.app.is_printing = True
+        self.app.waiting_queue = collections.deque(keys[10:21])  # #11..#21 (11 item)
+        self.app._spool_idx = 21
+
+        orig_send = self.app.send_and_read
+        orig_sleep = self.app._resync_sleep
+        self.app.send_and_read = lambda cmd: "OK"
+        self.app._resync_sleep = lambda sec: None
+        try:
+            self.app.resync_printer_buffer_sequence(run_async=False)
+            self.assertEqual(list(self.app.waiting_queue), ["batch_11", "batch_12", "batch_13"])
+            # Pointer spooler HARUS mundur ke 13 (index 'batch_14'), bukan tetap 21!
+            self.assertEqual(self.app._spool_idx, 13)
+            self.assertEqual(self.app._live_print_items[self.app._spool_idx], "batch_14")
+        finally:
+            self.app.send_and_read = orig_send
+            self.app._resync_sleep = orig_sleep
+
 
 if __name__ == "__main__":
     unittest.main()
