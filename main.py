@@ -10126,4 +10126,114 @@ class OmegaBatchApp:
             messagebox.showinfo("Pengaturan Disimpan", f"Masa simpan riwayat produksi berhasil diatur ke {days} hari.\nPengecekan duplikasi kupon kardus kini menggunakan batas waktu {days} hari.", parent=self.root)
             self.log_msg(f"[MASTER] Masa simpan riwayat (retensi duplikasi) diatur ke: {days} hari.")
             if hasattr(self, 'lbl_retention_badge'):
-... [truncated for diff preview]
+                txt = f"Duplicate Retention: {days} Days" if i18n.get_lang() == "en" else f"Retensi Duplikat: {days} Hari"
+                self.lbl_retention_badge.config(text=txt)
+            if self.df is not None:
+                self.update_table()
+        else:
+            messagebox.showerror("Gagal Menyimpan", "Gagal menyimpan konfigurasi masa simpan ke file sistem.", parent=self.root)
+
+    def run_manual_log_cleanup(self):
+        """Menjalankan pembersihan berkas catatan log tua secara manual"""
+        days = self.data_manager.get_history_retention_days()
+        if not messagebox.askyesno("Konfirmasi Pembersihan Log", f"Sistem akan memeriksa dan menghapus file log teks lama (> {days} hari) serta gambar tangkapan FAIL lama (> 60 hari).\nLanjutkan pembersihan?", parent=self.root):
+            return
+        try:
+            self.data_manager.cleanup_old_logs(days=days)
+            del_imgs = 0
+            if hasattr(self, 'ng_image_manager') and self.ng_image_manager:
+                del_imgs = self.ng_image_manager.cleanup_old_captures(max_age_days=60)
+            messagebox.showinfo("Pembersihan Selesai", f"Pembersihan catatan log lama (> {days} hari) dan {del_imgs} file arsip FAIL lama (> 60 hari) telah selesai dilaksanakan.", parent=self.root)
+            self.log_msg(f"[MASTER] Pembersihan berkas log lama (> {days} hari) & arsip gambar FAIL (> 60 hari, {del_imgs} file) selesai dijalankan.")
+        except Exception as e:
+            messagebox.showerror("Kesalahan", f"Terjadi kesalahan saat pembersihan log: {e}", parent=self.root)
+
+    def export_history_raw_csv(self):
+        """Mengekspor data riwayat produksi ke berkas CSV mentah"""
+        default_name = f"riwayat_produksi_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        file_path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Simpan Ekspor Data Riwayat Produksi (CSV)",
+            defaultextension=".csv",
+            filetypes=[("Berkas CSV (*.csv)", "*.csv"), ("Semua Berkas (*.*)", "*.*")],
+            initialfile=default_name
+        )
+        if not file_path:
+            return
+
+        f_val = self.history_filter.get()
+        s_date = self.cal_start.get_date().strftime('%Y-%m-%d') if f_val == "by_date" else None
+        e_date = self.cal_end.get_date().strftime('%Y-%m-%d') if f_val == "by_date" else None
+
+        ok = self.data_manager.export_summary_csv(file_path, filter_val=f_val, start_date=s_date, end_date=e_date)
+        if ok:
+            self.log_msg(f"[EKSPOR] Data riwayat produksi berhasil diekspor ke CSV: {file_path}")
+            if messagebox.askyesno("Ekspor Berhasil", f"Data riwayat produksi berhasil disimpan ke:\n{file_path}\n\nApakah Anda ingin membuka folder lokasi berkas?", parent=self.root):
+                try:
+                    folder = os.path.dirname(os.path.abspath(file_path))
+                    os.startfile(folder)
+                except Exception:
+                    pass
+        else:
+            messagebox.showerror("Gagal Ekspor", "Terjadi kesalahan saat menulis berkas CSV riwayat produksi.", parent=self.root)
+
+    def export_raw_coupons_csv_gui(self):
+        """Mengekspor seluruh master database kupon tercetak ke berkas CSV"""
+        default_name = f"master_kupon_tercetak_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        file_path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Simpan Ekspor Seluruh Master Kupon (CSV)",
+            defaultextension=".csv",
+            filetypes=[("Berkas CSV (*.csv)", "*.csv"), ("Semua Berkas (*.*)", "*.*")],
+            initialfile=default_name
+        )
+        if not file_path:
+            return
+
+        ok = self.data_manager.export_raw_coupons_csv(file_path)
+        if ok:
+            self.log_msg(f"[EKSPOR] Master kupon tercetak berhasil diekspor ke CSV: {file_path}")
+            if messagebox.askyesno("Ekspor Berhasil", f"Seluruh data master kupon berhasil disimpan ke:\n{file_path}\n\nApakah Anda ingin membuka folder lokasi berkas?", parent=self.root):
+                try:
+                    folder = os.path.dirname(os.path.abspath(file_path))
+                    os.startfile(folder)
+                except Exception:
+                    pass
+        else:
+            messagebox.showerror("Gagal Ekspor", "Terjadi kesalahan saat mengekspor database master kupon.", parent=self.root)
+
+    def on_closing(self):
+        """ Memastikan aplikasi tutup total, socket hardware diputus dengan aman, dan CMD kembali normal """
+        if messagebox.askokcancel("Keluar", "Tutup Aplikasi dan Matikan Server?"):
+            self.cancel_warmup_lock()
+            try:
+                self.save_hardware_config(show_msg=False)
+            except Exception: pass
+            if getattr(self, 'current_judgments', 0) > 0 and not getattr(self, 'batch_completed', False):
+                self.save_current_checkpoint()
+            self.is_io_running = False
+            self.is_listening = False
+            self.is_listening1 = False
+            self.is_listening2 = False
+            try:
+                self.printer.disconnect()
+            except Exception: pass
+            try:
+                self.modbus.close_all()
+            except Exception: pass
+            try:
+                if self.scanner1_socket:
+                    self.scanner1_socket.close()
+            except Exception: pass
+            try:
+                if self.scanner2_socket:
+                    self.scanner2_socket.close()
+            except Exception: pass
+            self.root.destroy()
+            sys.exit()
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    root.withdraw()
+    app = OmegaBatchApp(root)
+    root.mainloop()
