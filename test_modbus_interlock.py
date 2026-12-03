@@ -400,6 +400,90 @@ class TestModbusInterlock(unittest.TestCase):
         time.sleep(0.05)
         self.app.modbus.server_set_coil.assert_any_call(1, False)
 
+    def test_3x_failed_latches_o5_only_and_releases_after_popup_validation(self):
+        """Verifikasi 3x FAILED menyalakan O5 (Coil 5) terpisah dari O1 (Coil 1 = False) dan lepas tepat setelah validasi popup selesai"""
+        self.app.is_printing = True
+        self.app.pause_requested = False
+        self.app.is_simulation.set(False)
+        self.app.printer_connected = True
+        self.app.is_listening1 = True
+        self.app.is_listening2 = True
+        self.app.interlock_alarm_active = False
+        self.app.modbus_alarm_active = False
+        self.app.consecutive_ng_count = 3
+        self.app.consecutive_ng_has_mismatch = False
+        self.app.cascade_warning_active = False
+        self.app.modbus_role.set("Server (Opsi B: PLC TCPMDR/W)")
+        self.app.modbus_mode.set("TCP")
+
+        self.assertGreaterEqual(len(self.app.do_leds), 6, "UI Tab Koneksi harus memiliki 6 LED DO (O0..O5)")
+
+        coil_state = {}
+        def _fake_set(addr, val):
+            coil_state[int(addr)] = bool(val)
+
+        self.app.modbus.server_set_coil = MagicMock(side_effect=_fake_set)
+
+        captured_during_popup = {}
+        def _fake_showwarning(*args, **kwargs):
+            # Beri waktu singkat untuk thread _do_write menulis coil saat popup tampil
+            time.sleep(0.08)
+            captured_during_popup.update(coil_state)
+
+        with patch('tkinter.messagebox.showwarning', side_effect=_fake_showwarning), \
+             patch.object(self.app, 'require_admin_authorization', return_value=True):
+            self.app._warn_cascade_ng(has_mismatch=False)
+            # Pump root.after(100, _show_dialog)
+            t_end = time.time() + 1.5
+            while not captured_during_popup and time.time() < t_end:
+                self.root.update()
+                time.sleep(0.02)
+            time.sleep(0.1)
+            self.root.update()
+
+        # Saat popup tampil: O5 (Coil 5) HARUS True (latch), O1 (Coil 1 / Fault) HARUS False (terpisah!)
+        self.assertTrue(captured_during_popup.get(5), f"O5 harus ON (True) saat popup 3x FAILED tampil: {captured_during_popup}")
+        self.assertFalse(captured_during_popup.get(1), f"O1 (Fault) harus tetap OFF (False) saat 3x FAILED: {captured_during_popup}")
+
+        # Setelah validasi popup selesai: O5 langsung turun ke False, sistem tetap PAUSE (O2 = True)
+        self.assertFalse(coil_state.get(5), f"O5 harus kembali OFF (False) setelah validasi popup selesai: {coil_state}")
+        self.assertFalse(coil_state.get(1), f"O1 harus tetap OFF (False): {coil_state}")
+        self.assertTrue(coil_state.get(2), f"O2 (Pause) harus tetap ON menunggu RESUME: {coil_state}")
+
+    def test_3x_failed_mismatch_releases_o5_immediately_upon_popup_validation(self):
+        """Verifikasi pada 3x FAILED MISMATCH (pilihan Ya/Resync), O5 dilepas langsung setelah validasi popup selesai"""
+        self.app.is_printing = True
+        self.app.pause_requested = False
+        self.app.is_simulation.set(True)
+        self.app.consecutive_ng_count = 3
+        self.app.consecutive_ng_has_mismatch = True
+        self.app.cascade_warning_active = False
+        self.app.modbus_role.set("Server (Opsi B: PLC TCPMDR/W)")
+        self.app.modbus_mode.set("TCP")
+
+        coil_state = {}
+        def _fake_set(addr, val):
+            coil_state[int(addr)] = bool(val)
+
+        self.app.modbus.server_set_coil = MagicMock(side_effect=_fake_set)
+        o5_at_resync_start = {}
+
+        def _fake_resync(run_async=True):
+            time.sleep(0.08)
+            o5_at_resync_start.update(coil_state)
+
+        with patch('tkinter.messagebox.askyesno', return_value=True), \
+             patch.object(self.app, 'require_admin_authorization', return_value=True), \
+             patch.object(self.app, 'resync_printer_buffer_sequence', side_effect=_fake_resync):
+            self.app._warn_cascade_ng(has_mismatch=True)
+            t_end = time.time() + 1.5
+            while not o5_at_resync_start and time.time() < t_end:
+                self.root.update()
+                time.sleep(0.02)
+
+        self.assertFalse(o5_at_resync_start.get(5), f"O5 harus sudah dilepas (False) tepat setelah validasi popup MISMATCH: {o5_at_resync_start}")
+        self.assertFalse(o5_at_resync_start.get(1), f"O1 harus tetap False: {o5_at_resync_start}")
+
 if __name__ == '__main__':
     suite = unittest.TestLoader().loadTestsFromTestCase(TestModbusInterlock)
     result = unittest.TextTestRunner(verbosity=2).run(suite)

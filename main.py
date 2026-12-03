@@ -5078,7 +5078,8 @@ class OmegaBatchApp:
             ("O1", "00002", "do1_title", "do1_desc"),
             ("O2", "00003", "do2_title", "do2_desc"),
             ("O3", "00004", "do3_title", "do3_desc"),
-            ("O4", "00005", "do4_title", "do4_desc")
+            ("O4", "00005", "do4_title", "do4_desc"),
+            ("O5", "00006", "do5_title", "do5_desc")
         ]
 
         for code, addr, t_key, d_key in di_data:
@@ -6046,24 +6047,28 @@ class OmegaBatchApp:
                 messagebox.showwarning("Tombol Stop Aktif", "Tombol Stop pada panel PLC masih dalam posisi tertekan!\nLepaskan tombol terlebih dahulu untuk melanjutkan.", parent=self.root)
                 return
 
-            # Reset status Fault & Counter 3x NG khusus 2 kasus (NG 3x berturut-turut & Hardware Disconnect)
+            # Reset status Fault & Counter 3x FAILED saat RESUME
             self.consecutive_ng_count = 0
             self.consecutive_ng_has_mismatch = False
             self.cascade_warning_active = False
             if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
                 self.do_leds[1].config(bg="grey")
+            if hasattr(self, 'do_leds') and len(self.do_leds) >= 6:
+                self.do_leds[5].config(bg="grey")
 
-            # Paksa reset sinyal Modbus DO 1 (Fault Signal) menjadi False (0) seketika
+            # Paksa reset sinyal Modbus DO 1 (Fault Signal) & DO 5 (3x FAILED Signal) menjadi False (0) seketika
             try:
                 mode = self.modbus_mode.get() if hasattr(self, 'modbus_mode') else "TCP"
                 slave = self.slave_id.get() if hasattr(self, 'slave_id') else 1
                 is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
                 if is_server:
                     self.modbus.server_set_coil(1, False)
+                    self.modbus.server_set_coil(5, False)
                 elif mode == "TCP":
                     ip = self.modbus_ip.get().strip()
                     port = self.modbus_port.get().strip()
                     self.modbus.write_coil_tcp(ip, port, address=1, value=False, slave_id=slave)
+                    self.modbus.write_coil_tcp(ip, port, address=5, value=False, slave_id=slave)
                 else:
                     com = self.modbus_com.get().strip()
                     baud = self.modbus_baud.get().strip()
@@ -6071,6 +6076,7 @@ class OmegaBatchApp:
                     stopbits = self.modbus_stopbits.get().strip()
                     databits = self.modbus_databits.get().strip()
                     self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=1, value=False, slave_id=slave)
+                    self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=5, value=False, slave_id=slave)
             except Exception:
                 pass
 
@@ -7593,8 +7599,8 @@ class OmegaBatchApp:
                 self.close_resync_modal_dialog()
 
                 def _finish_ui():
-                    if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
-                        self.do_leds[1].config(bg="grey")
+                    if hasattr(self, 'do_leds') and len(self.do_leds) >= 6:
+                        self.do_leds[5].config(bg="grey")
                     if getattr(self, 'is_printing', False):
                         self.pause_requested = True
                         self.set_system_status("PAUSED")
@@ -7619,9 +7625,10 @@ class OmegaBatchApp:
 
     def _warn_cascade_ng(self, has_mismatch=None):
         """
-        Penanganan 3x FAIL berturut-turut (ver7.1):
-        - Jika ada minimal 1x MISMATCH: tawarkan Sinkronisasi Ulang Printer (STOP -> 5s -> RESET|2 -> 1s -> CLR -> 1s -> MFD 3 buffer -> 1s -> START -> 10s).
-        - Jika TANPA MISMATCH (gagal baca/ERROR/No Read): beri peringatan potensi tinta kurang / print head miring -> lanjutkan saja via RESUME.
+        Penanganan 3x FAILED berturut-turut (ver8.1):
+        - Mengirim sinyal khusus DO 5 (O5 / Coil 5) secara latching sampai validasi popup selesai (terpisah dari O1 Fault).
+        - Jika ada minimal 1x MISMATCH: tawarkan Sinkronisasi Ulang Printer (STOP -> 5s -> RESET|2 -> 1s -> CLR -> 1s -> MFD 3 buffer -> 1s).
+        - Jika TANPA MISMATCH (gagal baca/ERROR/No Read): beri peringatan potensi tinta kurang / print head miring -> lanjutkan via RESUME.
         """
         if self.cascade_warning_active:
             return
@@ -7631,52 +7638,60 @@ class OmegaBatchApp:
         self.cascade_warning_active = True
         self.set_system_status("ALARM")
         if has_mismatch:
-            self.log_msg(f"[ALARM DESINKRONISASI] Terdeteksi {self.consecutive_ng_count}x FAIL berturut-turut dengan MISMATCH! Mengirim sinyal Fault (DO 1) ke PLC...")
+            self.log_msg(f"[ALARM DESINKRONISASI] Terdeteksi {self.consecutive_ng_count}x FAILED berturut-turut dengan MISMATCH! Mengirim sinyal 3x FAILED (DO 5 / O5) ke PLC...")
         else:
-            self.log_msg(f"[ALARM KUALITAS CETAK] Terdeteksi {self.consecutive_ng_count}x FAIL berturut-turut (Tanpa Mismatch / Gagal Baca)! Mengirim sinyal Fault (DO 1) ke PLC...")
+            self.log_msg(f"[ALARM KUALITAS CETAK] Terdeteksi {self.consecutive_ng_count}x FAILED berturut-turut (Tanpa Mismatch / Gagal Baca)! Mengirim sinyal 3x FAILED (DO 5 / O5) ke PLC...")
         
-        # Visual feedback LED DO 1 (Fault Signal) di GUI
-        if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
-            self.do_leds[1].config(bg="#dc2626")
+        # Visual feedback LED DO 5 (O5 - 3x FAILED Signal) di GUI
+        if hasattr(self, 'do_leds') and len(self.do_leds) >= 6:
+            self.do_leds[5].config(bg="#ea580c")
 
-        # Set status jeda/pause otomatis saat 3x FAIL beruntun agar tombol GUI menjadi 'Resume'
+        # Set status jeda/pause otomatis saat 3x FAILED beruntun agar tombol GUI menjadi 'Resume'
         if getattr(self, 'is_printing', False):
             self.pause_requested = True
             self._sync_pause_button_ui()
 
-        # Kirim sinyal Fault (DO 1) seketika ke Modbus
+        # Kirim sinyal 3x FAILED (DO 5 / O5) seketika ke Modbus (terpisah dari O1 Fault)
         self._sync_conveyor_permissive()
         
         def _show_dialog():
             started_resync = False
             try:
                 if has_mismatch:
-                    title_mm = "Peringatan: Desinkronisasi Antrean (3x FAIL MISMATCH)"
+                    title_mm = "Peringatan: Desinkronisasi Antrean (3x FAILED MISMATCH)"
                     body_mm = (
-                        f"Terdeteksi {self.consecutive_ng_count}x status FAIL berturut-turut dengan MISMATCH barcode!\n\n"
+                        f"Terdeteksi {self.consecutive_ng_count}x status FAILED berturut-turut dengan MISMATCH barcode!\n\n"
                         "Antrean urutan cetak di printer dan aplikasi tidak sinkron (Queue Desync).\n\n"
                         "Apakah Anda ingin melakukan SINKRONISASI ULANG printer & antrean sekarang?\n"
                         "(Printer akan di-STOP, RESET|2, CLR, lalu diisi ulang 3 buffer terdepan sesuai aplikasi.\n"
                         "Pastikan kardus fisik di antara Head Printer & Scanner sudah dikosongkan, lalu klik RESUME untuk START printer & menjalankan konveyor.)"
                     )
                     ans = messagebox.askyesno(title_mm, body_mm, parent=self.root)
-                    action_name = "Sinkronisasi Printer & Antrean (3x FAIL MISMATCH)" if ans else "Abaikan Sinkronisasi (3x FAIL MISMATCH)"
+                    action_name = "Sinkronisasi Printer & Antrean (3x FAILED MISMATCH)" if ans else "Abaikan Sinkronisasi (3x FAILED MISMATCH)"
                     while not self.require_admin_authorization(action_name, parent=self.root):
                         ans = messagebox.askyesno(
                             title_mm,
-                            f"Otorisasi Supervisor/Admin diperlukan untuk menyelesaikan alarm 3x FAIL MISMATCH!\n\n"
+                            f"Otorisasi Supervisor/Admin diperlukan untuk menyelesaikan alarm 3x FAILED MISMATCH!\n\n"
                             "Apakah Anda ingin melakukan SINKRONISASI ULANG printer & antrean sekarang?",
                             parent=self.root
                         )
-                        action_name = "Sinkronisasi Printer & Antrean (3x FAIL MISMATCH)" if ans else "Abaikan Sinkronisasi (3x FAIL MISMATCH)"
+                        action_name = "Sinkronisasi Printer & Antrean (3x FAILED MISMATCH)" if ans else "Abaikan Sinkronisasi (3x FAILED MISMATCH)"
+
+                    # Validasi popup selesai -> lepas latch O5 (DO 5) segera!
+                    self.consecutive_ng_count = 0
+                    self.consecutive_ng_has_mismatch = False
+                    self.cascade_warning_active = False
+                    if hasattr(self, 'do_leds') and len(self.do_leds) >= 6:
+                        self.do_leds[5].config(bg="grey")
+                    self._sync_conveyor_permissive()
 
                     if ans:
                         started_resync = True
                         self.resync_printer_buffer_sequence(run_async=True)
                 else:
-                    title_no_mm = "Peringatan Kualitas Cetak / Pembacaan (3x FAIL)"
+                    title_no_mm = "Peringatan Kualitas Cetak / Pembacaan (3x FAILED)"
                     body_no_mm = (
-                        f"Terdeteksi {self.consecutive_ng_count}x status FAIL berturut-turut (Tanpa Mismatch / Gagal Baca)!\n\n"
+                        f"Terdeteksi {self.consecutive_ng_count}x status FAILED berturut-turut (Tanpa Mismatch / Gagal Baca)!\n\n"
                         "Kemungkinan penyebab:\n"
                         "1. Tinta cartridge hampir habis, kering, atau nozzle tersumbat.\n"
                         "2. Posisi Print Head miring, kotor, atau jarak cetak berubah.\n"
@@ -7685,10 +7700,10 @@ class OmegaBatchApp:
                         "Silakan periksa kondisi tinta & print head, lalu klik tombol RESUME untuk melanjutkan produksi."
                     )
                     messagebox.showwarning(title_no_mm, body_no_mm, parent=self.root)
-                    while not self.require_admin_authorization("Konfirmasi Peringatan 3x FAIL (Tanpa Mismatch)", parent=self.root):
+                    while not self.require_admin_authorization("Konfirmasi Peringatan 3x FAILED (Tanpa Mismatch)", parent=self.root):
                         messagebox.showwarning(
                             title_no_mm,
-                            "Otorisasi Supervisor/Admin diperlukan untuk menutup peringatan 3x FAIL (Tanpa Mismatch).",
+                            "Otorisasi Supervisor/Admin diperlukan untuk menutup peringatan 3x FAILED (Tanpa Mismatch).",
                             parent=self.root
                         )
             finally:
@@ -7696,8 +7711,8 @@ class OmegaBatchApp:
                     self.consecutive_ng_count = 0
                     self.consecutive_ng_has_mismatch = False
                     self.cascade_warning_active = False
-                    if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
-                        self.do_leds[1].config(bg="grey")
+                    if hasattr(self, 'do_leds') and len(self.do_leds) >= 6:
+                        self.do_leds[5].config(bg="grey")
                     if getattr(self, 'is_printing', False):
                         if getattr(self, 'pause_requested', False):
                             self.set_system_status("PAUSED")
@@ -9005,7 +9020,7 @@ class OmegaBatchApp:
         return True
 
     def _sync_conveyor_permissive(self):
-        """Menulis status sinyal interlock (DO 1 Fault, DO 2 Pause, DO 3 Good) ke Modbus secara asynchronous"""
+        """Menulis status sinyal interlock (DO 1 Fault, DO 2 Pause, DO 3 Good, DO 5 3x FAILED) ke Modbus secara asynchronous"""
         desired = self.evaluate_conveyor_permissive()
         self._last_conveyor_permissive = desired
         if desired:
@@ -9017,10 +9032,13 @@ class OmegaBatchApp:
         slave = self.slave_id.get() if hasattr(self, 'slave_id') else 1
         is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
 
+        is_ng3x = bool(
+            getattr(self, 'cascade_warning_active', False) or
+            getattr(self, 'consecutive_ng_count', 0) >= 3
+        )
+
         if self.check_is_simulation():
             is_fault = bool(
-                getattr(self, 'cascade_warning_active', False) or
-                getattr(self, 'consecutive_ng_count', 0) >= 3 or
                 getattr(self, 'interlock_alarm_active', False)
             )
             is_paused = bool(
@@ -9028,7 +9046,7 @@ class OmegaBatchApp:
                 getattr(self, 'interlock_alarm_active', False) or
                 getattr(self, 'active_sys_status', '') in ('PAUSED', 'DIJEDA', 'ALARM')
             )
-            is_good = bool(not is_fault and not is_paused and desired)
+            is_good = bool(not is_fault and not is_ng3x and not is_paused and desired)
         else:
             is_sim = False
             try:
@@ -9042,8 +9060,6 @@ class OmegaBatchApp:
             )
 
             is_fault = bool(
-                getattr(self, 'cascade_warning_active', False) or
-                getattr(self, 'consecutive_ng_count', 0) >= 3 or
                 getattr(self, 'modbus_alarm_active', False) or
                 getattr(self, 'interlock_alarm_active', False) or
                 getattr(self, '_conveyor_feedback_alarm_active', False) or
@@ -9056,7 +9072,7 @@ class OmegaBatchApp:
                 getattr(self, 'active_sys_status', '') in ('PAUSED', 'DIJEDA', 'ALARM')
             )
             is_good = bool(
-                not is_fault and not is_paused and desired
+                not is_fault and not is_ng3x and not is_paused and desired
             )
 
         def _do_write():
@@ -9065,12 +9081,14 @@ class OmegaBatchApp:
                     self.modbus.server_set_coil(1, is_fault)
                     self.modbus.server_set_coil(2, is_paused)
                     self.modbus.server_set_coil(3, is_good)
+                    self.modbus.server_set_coil(5, is_ng3x)
                 elif mode == "TCP":
                     ip = self.modbus_ip.get().strip()
                     port = self.modbus_port.get().strip()
                     self.modbus.write_coil_tcp(ip, port, address=1, value=is_fault, slave_id=slave)
                     self.modbus.write_coil_tcp(ip, port, address=2, value=is_paused, slave_id=slave)
                     self.modbus.write_coil_tcp(ip, port, address=3, value=is_good, slave_id=slave)
+                    self.modbus.write_coil_tcp(ip, port, address=5, value=is_ng3x, slave_id=slave)
                 else:
                     com = self.modbus_com.get().strip()
                     baud = self.modbus_baud.get().strip()
@@ -9080,8 +9098,9 @@ class OmegaBatchApp:
                     self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=1, value=is_fault, slave_id=slave)
                     self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=2, value=is_paused, slave_id=slave)
                     self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=3, value=is_good, slave_id=slave)
+                    self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=5, value=is_ng3x, slave_id=slave)
                 try:
-                    self.log_msg(f"-> [INTERLOCK MODBUS] Sinyal Diperbarui (Fault={int(is_fault)}, Pause={int(is_paused)}, Good={int(is_good)})")
+                    self.log_msg(f"-> [INTERLOCK MODBUS] Sinyal Diperbarui (Fault={int(is_fault)}, Pause={int(is_paused)}, Good={int(is_good)}, 3xFAILED={int(is_ng3x)})")
                 except Exception:
                     pass
             except Exception:
@@ -9187,9 +9206,8 @@ class OmegaBatchApp:
                         self._last_heartbeat_time = now
                         self._heartbeat_state = not getattr(self, '_heartbeat_state', False)
                         self.modbus.server_set_coil(4, self._heartbeat_state)
-                        self.modbus.server_set_coil(5, self._heartbeat_state) # Kompatibilitas jika ladder PLC masih M105
 
-                    # 2. Sinkronisasi status sinyal DO 1 (Fault), DO 2 (Pause), DO 3 (Good)
+                    # 2. Sinkronisasi status sinyal DO 1 (Fault), DO 2 (Pause), DO 3 (Good), DO 5 (3x FAILED)
                     desired_perm = self.evaluate_conveyor_permissive()
                     is_sim = False
                     try:
@@ -9202,9 +9220,11 @@ class OmegaBatchApp:
                         not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False))
                     )
 
-                    is_fault = bool(
+                    is_ng3x = bool(
                         getattr(self, 'cascade_warning_active', False) or
-                        getattr(self, 'consecutive_ng_count', 0) >= 3 or
+                        getattr(self, 'consecutive_ng_count', 0) >= 3
+                    )
+                    is_fault = bool(
                         getattr(self, 'modbus_alarm_active', False) or
                         getattr(self, 'interlock_alarm_active', False) or
                         hw_disconnected
@@ -9216,7 +9236,7 @@ class OmegaBatchApp:
                         getattr(self, 'active_sys_status', '') in ('PAUSED', 'DIJEDA', 'ALARM')
                     )
                     is_good = bool(
-                        not is_fault and not is_paused and desired_perm
+                        not is_fault and not is_ng3x and not is_paused and desired_perm
                     )
 
                     if not self.modbus.is_coil_pulsing(1):
@@ -9224,20 +9244,21 @@ class OmegaBatchApp:
 
                     self.modbus.server_set_coil(2, is_paused)
                     self.modbus.server_set_coil(3, is_good)
+                    self.modbus.server_set_coil(5, is_ng3x)
 
                     # 3. Baca DI 0..5 dari coils 10..15 (yang ditulis oleh Haiwell TCPMDW)
                     success, di_bits, err = self.modbus.server_get_di_coils(start_address=10, count=6)
                     if success:
-                        do_bits = [self.modbus.server_get_coil(i) for i in range(5)]
+                        do_bits = [self.modbus.server_get_coil(i) for i in range(6)]
                     else:
-                        do_bits = [False] * 5
+                        do_bits = [False] * 6
                 elif mode == "TCP":
                     success, di_bits, do_bits, err = self.modbus.read_io_tcp(
-                        ip, port, slave, di_count=6, do_count=5
+                        ip, port, slave, di_count=6, do_count=6
                     )
                 else:
                     success, di_bits, do_bits, err = self.modbus.read_io_rtu(
-                        com, baud, parity, stopbits, databits, slave, di_count=6, do_count=5
+                        com, baud, parity, stopbits, databits, slave, di_count=6, do_count=6
                     )
                     
                 if success:
@@ -9254,7 +9275,7 @@ class OmegaBatchApp:
                     except Exception:
                         pass
 
-                    # Jika dalam mode Client / RTU, kirim DO 1..4 ke remote Slave
+                    # Jika dalam mode Client / RTU, kirim DO 1..5 ke remote Slave
                     if not is_server:
                         # 1. Heartbeat Watchdog (DO 4 - Life-Bit berkedip tiap 500ms)
                         now = time.time()
@@ -9264,14 +9285,37 @@ class OmegaBatchApp:
                             try:
                                 if mode == "TCP":
                                     self.modbus.write_coil_tcp(ip, port, address=4, value=self._heartbeat_state, slave_id=slave)
-                                    self.modbus.write_coil_tcp(ip, port, address=5, value=self._heartbeat_state, slave_id=slave)
                                 else:
                                     self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=4, value=self._heartbeat_state, slave_id=slave)
-                                    self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=5, value=self._heartbeat_state, slave_id=slave)
                             except Exception:
                                 pass
 
-                        # 2. Status Sinyal DO 1 (Fault), DO 2 (Pause), DO 3 (Good)
+                        # 2. Status Sinyal DO 1 (Fault), DO 2 (Pause), DO 3 (Good), DO 5 (3x FAILED)
+                        desired_perm = self.evaluate_conveyor_permissive()
+                        is_sim_cl = self.check_is_simulation()
+                        hw_disc_cl = (not is_sim_cl) and (
+                            not getattr(self, 'printer_connected', False) or
+                            not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False))
+                        )
+                        is_ng3x = bool(
+                            getattr(self, 'cascade_warning_active', False) or
+                            getattr(self, 'consecutive_ng_count', 0) >= 3
+                        )
+                        is_fault = bool(
+                            getattr(self, 'modbus_alarm_active', False) or
+                            getattr(self, 'interlock_alarm_active', False) or
+                            hw_disc_cl
+                        )
+                        is_paused = bool(
+                            getattr(self, 'pause_requested', False) or
+                            getattr(self, 'is_paused', False) or
+                            getattr(self, 'interlock_alarm_active', False) or
+                            getattr(self, 'active_sys_status', '') in ('PAUSED', 'DIJEDA', 'ALARM')
+                        )
+                        is_good = bool(
+                            not is_fault and not is_ng3x and not is_paused and desired_perm
+                        )
+
                         if is_fault != getattr(self, '_last_fault_signal', None):
                             self._last_fault_signal = is_fault
                             try:
@@ -9279,6 +9323,16 @@ class OmegaBatchApp:
                                     self.modbus.write_coil_tcp(ip, port, address=1, value=is_fault, slave_id=slave)
                                 else:
                                     self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=1, value=is_fault, slave_id=slave)
+                            except Exception:
+                                pass
+
+                        if is_ng3x != getattr(self, '_last_ng3x_signal', None):
+                            self._last_ng3x_signal = is_ng3x
+                            try:
+                                if mode == "TCP":
+                                    self.modbus.write_coil_tcp(ip, port, address=5, value=is_ng3x, slave_id=slave)
+                                else:
+                                    self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=5, value=is_ng3x, slave_id=slave)
                             except Exception:
                                 pass
 
@@ -9440,11 +9494,12 @@ class OmegaBatchApp:
 
         # DO LED (Coils)
         do_colors = [
-            "#ef4444", # DO 0: NG Signal (Merah)
+            "#ef4444", # DO 0: FAILED Signal (Merah)
             "#dc2626", # DO 1: Fault Signal (Merah Tua)
             "#f59e0b", # DO 2: Pause Signal (Amber / Kuning)
             "#10b981", # DO 3: Good Signal (Hijau)
             "#ffcc00", # DO 4: Heartbeat Server/PC (Kuning Emas)
+            "#ea580c", # DO 5: 3x FAILED Signal (Oranye Alarm)
         ]
         for i in range(min(len(self.do_leds), len(do_bits))):
             c_on = do_colors[i] if i < len(do_colors) else "#ffcc00"
