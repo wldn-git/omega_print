@@ -14,7 +14,7 @@ UserInfoPage=yes
 
 ; Identitas Software
 AppName=Omega MX Batch & QC System
-AppVersion=6.8
+AppVersion=8.1
 AppPublisher=PT SMARTEK SISTEM INOVASI
 AppPublisherURL=http://www.smartek.co.id/
 ; Install di Program Files 64-bit
@@ -24,7 +24,7 @@ DefaultGroupName=PT SMARTEK
 ; Ikon & Output Installer
 SetupIconFile=assets\setup_icon.ico
 OutputDir=installer_output
-OutputBaseFilename=Omega_MX_Setup_v6.8
+OutputBaseFilename=Omega_MX_Setup_v8.1
 Compression=lzma2/ultra64
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64

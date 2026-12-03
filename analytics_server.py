@@ -1095,7 +1095,7 @@ class AnalyticsServer:
                             <span id="hw_modbus_text" class="hw-val-offline">Siaga</span>
                         </div>
                         <div class="hw-item">
-                            <span id="i18n_hwApi">API Sistem Utama:</span>
+                            <span id="i18n_hwApi">API Petani App:</span>
                             <span id="hw_api_text" class="hw-val-offline">Siap</span>
                         </div>
                     </div>
@@ -1284,7 +1284,7 @@ class AnalyticsServer:
                 hwS1: "Pemindai Sisi A:",
                 hwS2: "Pemindai Sisi B:",
                 hwModbus: "Modbus I/O:",
-                hwApi: "API Sistem Utama:",
+                hwApi: "API Petani App:",
                 hwConn: "Terhubung",
                 hwDisc: "Terputus",
                 hwActive: "Aktif",
@@ -1370,7 +1370,7 @@ class AnalyticsServer:
                 hwS1: "Scanner Side A:",
                 hwS2: "Scanner Side B:",
                 hwModbus: "Modbus I/O:",
-                hwApi: "Upstream API:",
+                hwApi: "Petani App API:",
                 hwConn: "Connected",
                 hwDisc: "Disconnected",
                 hwActive: "Active",

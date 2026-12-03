@@ -45,7 +45,7 @@ TRANSLATIONS = {
         "hw_scanner_a": "Scanner Sisi A",
         "hw_scanner_b": "Scanner Sisi B",
         "hw_modbus": "Modbus I/O",
-        "hw_api": "API Sistem Utama",
+        "hw_api": "API Petani App",
 
         # --- Tab Upload File (Data Master) ---
         "lbl_upload_title": "MANAJEMEN DATA MASTER & ANTREAN UPLOAD",
@@ -544,7 +544,7 @@ TRANSLATIONS = {
         "hw_scanner_a": "Scanner Side A",
         "hw_scanner_b": "Scanner Side B",
         "hw_modbus": "Modbus I/O",
-        "hw_api": "Core ERP API",
+        "hw_api": "Petani App API",
 
         # --- Tab Upload File (Data Master) ---
         "lbl_upload_title": "MASTER DATA & UPLOAD QUEUE MANAGEMENT",

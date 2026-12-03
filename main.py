@@ -518,22 +518,11 @@ class OmegaBatchApp:
         self.slave_id = tk.IntVar(value=1)
                 
         self.is_io_running = False # Flag monitoring
-        
-        # --- API Integration Variables (v2.0) ---
-        self.api_enabled = tk.BooleanVar(value=True)
-        self.api_base_url = tk.StringVar(value="http://192.168.1.50:8000/api/v1")
-        self.api_key = tk.StringVar(value="")
-        self.api_endpoint_work_orders = tk.StringVar(value="/work-orders/active")
-        self.api_endpoint_submit_batch = tk.StringVar(value="/production/batch-summary")
-        self.api_endpoint_submit_box = tk.StringVar(value="/production/qc-box")
-        self.api_timeout = tk.StringVar(value="5")
-        self.api_auto_sync_batch = tk.BooleanVar(value=True)
-        self.api_auto_sync_box = tk.BooleanVar(value=False)
-        self.api_status_text = tk.StringVar(value="Belum Diuji")
+
         self.current_work_order_id = ""
         self.active_sys_status = "READY"
 
-        # --- API Petani App (Printer Benderang) Variables (ver8.0) ---
+        # --- API Petani App (Printer Benderang) Variables (ver8.1) ---
         self.petani_base_url = tk.StringVar(value="https://petani-nk.com")
         self.petani_printer_key = tk.StringVar(value="")
         self.petani_printer_secret = tk.StringVar(value="")
@@ -1198,22 +1187,20 @@ class OmegaBatchApp:
             elif hasattr(self, 'lbl_hw_modbus'):
                 col_m = "#10b981" if getattr(self, 'modbus_connected', False) else "#64748b"
                 self.lbl_hw_modbus.config(fg=col_m)
-            # API Sistem Utama
+            # API Petani App (Printer Benderang)
+            has_petani_creds = bool(
+                hasattr(self, 'petani_printer_key') and self.petani_printer_key.get().strip()
+                and hasattr(self, 'petani_printer_secret') and self.petani_printer_secret.get().strip()
+            )
+            if getattr(self.api_manager, 'is_connected', False):
+                col_api = "#10b981"
+            elif has_petani_creds:
+                col_api = "#f59e0b"
+            else:
+                col_api = "#64748b"
             if hasattr(self, 'canvas_hw_api'):
-                if not getattr(self, 'api_enabled', None) or not self.api_enabled.get():
-                    col_api = "#64748b"
-                elif getattr(self.api_manager, 'is_connected', False):
-                    col_api = "#10b981"
-                else:
-                    col_api = "#f59e0b"
                 self.canvas_hw_api.itemconfig(self.dot_hw_api, fill=col_api)
             elif hasattr(self, 'lbl_hw_api'):
-                if not getattr(self, 'api_enabled', None) or not self.api_enabled.get():
-                    col_api = "#64748b"
-                elif getattr(self.api_manager, 'is_connected', False):
-                    col_api = "#10b981"
-                else:
-                    col_api = "#f59e0b"
                 self.lbl_hw_api.config(fg=col_api)
         if threading.current_thread() is threading.main_thread():
             _upd()
@@ -1541,12 +1528,7 @@ class OmegaBatchApp:
         if hasattr(self, 'btn_export_all_coupons'):
             self.btn_export_all_coupons.config(state="normal" if can_export else "disabled")
 
-        # 5. Kontrol Fitur Tarik API
-        can_api = "fetch_api" in allowed_feats or role == "admin"
-        if hasattr(self, 'btn_api'):
-            self.btn_api.config(state="normal" if can_api else "disabled")
-
-        # 6. Kontrol Fitur Kelola Pengguna & Retensi di Tab Master
+        # 5. Kontrol Fitur Kelola Pengguna & Retensi di Tab Master
         can_manage = "manage_users" in allowed_feats or role == "admin"
         if hasattr(self, 'btn_master_add_user'):
             self.btn_master_add_user.config(state="normal" if can_manage else "disabled")
@@ -3965,7 +3947,6 @@ class OmegaBatchApp:
         f_compat = tk.Frame(card_src)
         self.lbl_data_source = tk.Label(f_compat, text=tr("lbl_data_source"))
         self.btn_load = ttk.Button(f_compat, text=tr("btn_select_file"), command=self.load_file)
-        self.btn_api = ttk.Button(f_compat, text=tr("btn_fetch_api"), command=self.open_fetch_api_dialog)
         self.btn_apply_col = ttk.Button(f_compat, text=tr("btn_apply"), command=self.update_table)
         self.cb_matl = ttk.Combobox(f_compat, textvariable=self.sel_matl)
         self.cb_qr = ttk.Combobox(f_compat, textvariable=self.sel_qr)
@@ -4844,18 +4825,7 @@ class OmegaBatchApp:
             if "modbus_serial_mode" in cfg: self.modbus_serial_mode.set(cfg["modbus_serial_mode"])
             if "slave_id" in cfg: self.slave_id.set(int(cfg["slave_id"]))
 
-            # API Sistem Utama (v2.0)
-            if "api_enabled" in cfg: self.api_enabled.set(bool(cfg["api_enabled"]))
-            if "api_base_url" in cfg: self.api_base_url.set(str(cfg["api_base_url"]))
-            if "api_key" in cfg: self.api_key.set(str(cfg["api_key"]))
-            if "api_endpoint_work_orders" in cfg: self.api_endpoint_work_orders.set(str(cfg["api_endpoint_work_orders"]))
-            if "api_endpoint_submit_batch" in cfg: self.api_endpoint_submit_batch.set(str(cfg["api_endpoint_submit_batch"]))
-            if "api_endpoint_submit_box" in cfg: self.api_endpoint_submit_box.set(str(cfg["api_endpoint_submit_box"]))
-            if "api_timeout" in cfg: self.api_timeout.set(str(cfg["api_timeout"]))
-            if "api_auto_sync_batch" in cfg: self.api_auto_sync_batch.set(bool(cfg["api_auto_sync_batch"]))
-            if "api_auto_sync_box" in cfg: self.api_auto_sync_box.set(bool(cfg["api_auto_sync_box"]))
-
-            # API Petani App - Printer Benderang (ver8.0)
+            # API Petani App - Printer Benderang (ver8.0 / ver8.1)
             if "petani_base_url" in cfg and hasattr(self, 'petani_base_url'):
                 self.petani_base_url.set(str(cfg["petani_base_url"]))
             if "petani_printer_key" in cfg and hasattr(self, 'petani_printer_key'):
@@ -4895,15 +4865,6 @@ class OmegaBatchApp:
             "modbus_stopbits": self.modbus_stopbits.get(),
             "modbus_serial_mode": self.modbus_serial_mode.get(),
             "slave_id": self.slave_id.get(),
-            "api_enabled": self.api_enabled.get(),
-            "api_base_url": self.api_base_url.get(),
-            "api_key": self.api_key.get(),
-            "api_endpoint_work_orders": self.api_endpoint_work_orders.get(),
-            "api_endpoint_submit_batch": self.api_endpoint_submit_batch.get(),
-            "api_endpoint_submit_box": self.api_endpoint_submit_box.get(),
-            "api_timeout": self.api_timeout.get(),
-            "api_auto_sync_batch": self.api_auto_sync_batch.get(),
-            "api_auto_sync_box": self.api_auto_sync_box.get(),
             "petani_base_url": self.petani_base_url.get().strip() if hasattr(self, 'petani_base_url') else "https://petani-nk.com",
             "petani_printer_key": self.petani_printer_key.get().strip() if hasattr(self, 'petani_printer_key') else "",
             "petani_printer_secret": self.petani_printer_secret.get().strip() if hasattr(self, 'petani_printer_secret') else "",
@@ -5238,139 +5199,6 @@ class OmegaBatchApp:
         )
         self.btn_save_petani_api.pack(side=tk.LEFT)
 
-        # --- 5. INTEGRASI API SISTEM UTAMA (ERP / MES / CLOUD) ---
-        self.api_frame = ttk.LabelFrame(scroll_content, text=tr("conn_api_group"), padding="12")
-        self.api_frame.pack(fill=tk.X, pady=(0, 8))
-
-        # Baris Header: Toggle Enable + Indikator Status Koneksi
-        api_header = ttk.Frame(self.api_frame)
-        api_header.pack(fill=tk.X, pady=(0, 8))
-
-        self.chk_api_enable = ttk.Checkbutton(
-            api_header,
-            text=tr("chk_api_enable"),
-            variable=self.api_enabled,
-            command=self._on_api_enable_toggle
-        )
-        self.chk_api_enable.pack(side=tk.LEFT)
-
-        self.lbl_api_status = tk.Label(
-            api_header,
-            textvariable=self.api_status_text,
-            font=("Segoe UI", 8, "bold"),
-            fg="#475569",
-            bg="#f8fafc",
-            padx=10,
-            pady=3,
-            relief="flat",
-            bd=0,
-            highlightthickness=1,
-            highlightbackground="#cbd5e1"
-        )
-        self.lbl_api_status.pack(side=tk.LEFT, padx=12)
-
-        self.lbl_api_mode_info = ttk.Label(
-            api_header,
-            text=tr("lbl_api_proto_info"),
-            font=("Segoe UI", 8, "italic"),
-            foreground="#64748b"
-        )
-        self.lbl_api_mode_info.pack(side=tk.RIGHT)
-
-        # Baris 1: Base URL API & Timeout
-        row_url = ttk.Frame(self.api_frame)
-        row_url.pack(fill=tk.X, pady=3)
-        self.lbl_api_base_url = ttk.Label(row_url, text=tr("lbl_api_base_url"), width=18)
-        self.lbl_api_base_url.pack(side=tk.LEFT)
-        self.ent_api_url = ttk.Entry(row_url, textvariable=self.api_base_url, width=50)
-        self.ent_api_url.pack(side=tk.LEFT, padx=(0, 15))
-
-        self.lbl_api_timeout = ttk.Label(row_url, text=tr("lbl_api_timeout"))
-        self.lbl_api_timeout.pack(side=tk.LEFT)
-        self.ent_api_timeout = ttk.Entry(row_url, textvariable=self.api_timeout, width=6)
-        self.ent_api_timeout.pack(side=tk.LEFT, padx=5)
-
-        # Baris 2: API Key / Bearer Token & Toggle Show/Hide
-        row_key = ttk.Frame(self.api_frame)
-        row_key.pack(fill=tk.X, pady=3)
-        self.lbl_api_key = ttk.Label(row_key, text=tr("lbl_api_key"), width=18)
-        self.lbl_api_key.pack(side=tk.LEFT)
-        self.ent_api_key = ttk.Entry(row_key, textvariable=self.api_key, width=50, show="*")
-        self.ent_api_key.pack(side=tk.LEFT, padx=(0, 6))
-
-        self.var_show_api_key = tk.BooleanVar(value=False)
-        def _toggle_key_vis():
-            if self.var_show_api_key.get():
-                self.ent_api_key.config(show="")
-                self.btn_key_vis.config(text=tr("btn_hide_key"))
-            else:
-                self.ent_api_key.config(show="*")
-                self.btn_key_vis.config(text=tr("btn_show_key"))
-
-        self.btn_key_vis = tk.Button(
-            row_key, text=tr("btn_show_key"), font=("Segoe UI", 8, "bold"),
-            bg="#f8fafc", fg="#334155", activebackground="#e2e8f0",
-            relief="flat", bd=0, highlightthickness=1, highlightbackground="#cbd5e1",
-            padx=8, pady=2, cursor="hand2",
-            command=lambda: [self.var_show_api_key.set(not self.var_show_api_key.get()), _toggle_key_vis()]
-        )
-        self.btn_key_vis.pack(side=tk.LEFT, padx=(0, 10))
-        self._bind_hover(self.btn_key_vis, "#f8fafc", "#e2e8f0")
-
-        ttk.Label(row_key, text="(Header: Bearer Token / X-API-Key)", font=("Segoe UI", 8, "italic"), foreground="#64748b").pack(side=tk.LEFT)
-
-        # Baris 3: Endpoints (Inbound: Work Orders | Outbound: Batch Summary)
-        row_ep = ttk.Frame(self.api_frame)
-        row_ep.pack(fill=tk.X, pady=3)
-        self.lbl_ep_wo = ttk.Label(row_ep, text=tr("lbl_ep_wo"), width=18)
-        self.lbl_ep_wo.pack(side=tk.LEFT)
-        self.ent_ep_wo = ttk.Entry(row_ep, textvariable=self.api_endpoint_work_orders, width=22)
-        self.ent_ep_wo.pack(side=tk.LEFT, padx=(0, 15))
-
-        self.lbl_ep_batch = ttk.Label(row_ep, text=tr("lbl_ep_batch"))
-        self.lbl_ep_batch.pack(side=tk.LEFT)
-        self.ent_ep_batch = ttk.Entry(row_ep, textvariable=self.api_endpoint_submit_batch, width=26)
-        self.ent_ep_batch.pack(side=tk.LEFT, padx=5)
-
-        self.lbl_ep_box = ttk.Label(row_ep, text=tr("lbl_ep_box"))
-        self.lbl_ep_box.pack(side=tk.LEFT, padx=(10, 2))
-        self.ent_ep_box = ttk.Entry(row_ep, textvariable=self.api_endpoint_submit_box, width=20)
-        self.ent_ep_box.pack(side=tk.LEFT, padx=3)
-
-        # Baris 4: Opsi Otomasi & Telemetry
-        row_opts = ttk.Frame(self.api_frame)
-        row_opts.pack(fill=tk.X, pady=(6, 8))
-
-        self.chk_auto_sync_batch = ttk.Checkbutton(
-            row_opts,
-            text=tr("chk_auto_sync_batch"),
-            variable=self.api_auto_sync_batch
-        )
-        self.chk_auto_sync_batch.pack(side=tk.LEFT, padx=(0, 15))
-
-        self.chk_auto_sync_box = ttk.Checkbutton(
-            row_opts,
-            text=tr("chk_auto_sync_box"),
-            variable=self.api_auto_sync_box
-        )
-        self.chk_auto_sync_box.pack(side=tk.LEFT)
-
-        # Baris 5: Action Buttons (Test, Simpan, Preview, Spesifikasi)
-        row_actions = ttk.Frame(self.api_frame)
-        row_actions.pack(fill=tk.X, pady=(4, 2))
-
-        self.btn_test_api = ttk.Button(row_actions, text=tr("btn_test_api"), command=self.test_api_connection)
-        self.btn_test_api.pack(side=tk.LEFT, padx=(0, 6))
-
-        self.btn_save_api = ttk.Button(row_actions, text=tr("btn_save_api"), command=lambda: self.save_hardware_config(show_msg=True))
-        self.btn_save_api.pack(side=tk.LEFT, padx=6)
-
-        self.btn_sample_api = ttk.Button(row_actions, text=tr("btn_fetch_wo_now"), command=self.open_fetch_api_dialog)
-        self.btn_sample_api.pack(side=tk.LEFT, padx=6)
-
-        self.btn_schema_api = ttk.Button(row_actions, text=tr("btn_api_spec"), command=self.open_api_contract_dialog)
-        self.btn_schema_api.pack(side=tk.RIGHT, padx=6)
-        
         # --- INFO DEVELOPER ---
         dev_frame = ttk.Frame(scroll_content, style="Surface.TFrame")
         dev_frame.pack(fill=tk.X, pady=(4, 0))
@@ -7381,32 +7209,6 @@ class OmegaBatchApp:
         }
         self.save_current_checkpoint()
         
-        # Kirim hasil QC real-time ke Sistem Utama via REST API (v2.0)
-        if getattr(self, 'api_auto_sync_box', None) and self.api_auto_sync_box.get() and hasattr(self, 'api_manager'):
-            box_payload = {
-                "work_order_id": getattr(self, 'current_work_order_id', getattr(self, 'current_filename', '')),
-                "box_no": box_no,
-                "sku": box_sku,
-                "qr": box_qr,
-                "matl_code": box_mat,
-                "status": "PASS" if is_ok else "FAILED",
-                "scanner1": s1_str,
-                "scanner2": s2_str,
-                "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            }
-            b_url = self.api_base_url.get().strip() if hasattr(self, 'api_base_url') else None
-            ep = self.api_endpoint_submit_box.get().strip() if hasattr(self, 'api_endpoint_submit_box') else None
-            key = self.api_key.get().strip() if hasattr(self, 'api_key') else None
-            try:
-                tout = float(self.api_timeout.get().strip())
-            except Exception:
-                tout = 3.0
-            threading.Thread(
-                target=self.api_manager.send_box_qc,
-                args=(box_payload, b_url, ep, key, tout),
-                daemon=True
-            ).start()
-        
         # JIKA JUMLAH SCAN == JUMLAH DATA YANG DIKIRIM (LOAD) (Atomik dengan _batch_append_lock)
         with self._batch_append_lock:
             should_finalize = (self.current_judgments >= self.expected_total_judgments)
@@ -8130,6 +7932,7 @@ class OmegaBatchApp:
                         self.lbl_petani_api_status.config(fg="#b91c1c", bg="#fef2f2", highlightbackground="#fca5a5")
                     self.log_msg(f"[PETANI API ERROR] {msg}")
                     messagebox.showerror("API Petani App", msg, parent=self.root)
+                self.update_hardware_indicators()
 
             self.schedule_gui_callback(_on_done)
 
@@ -8267,49 +8070,6 @@ class OmegaBatchApp:
                     self.checkpoint_judged_map = {}
                     if hasattr(self, 'data_manager') and hasattr(self.data_manager, 'clear_batch_session'):
                         self.data_manager.clear_batch_session()
-
-                    # Kirim ringkasan produksi batch ke Sistem Utama via REST API (v2.0)
-                    if getattr(self, 'api_auto_sync_batch', None) and self.api_auto_sync_batch.get() and hasattr(self, 'api_manager'):
-                        batch_summary = {
-                            "work_order_id": getattr(self, 'current_work_order_id', getattr(self, 'current_filename', '')),
-                            "source_filename": current_fn,
-                            "po": po_cur,
-                            "batch": batch_cur,
-                            "batch_start_time": start_time,
-                            "batch_end_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                            "total_target": target_total,
-                            "total_judged": getattr(self, 'current_judgments', self.count_ok + self.count_ng),
-                            "total_pass": self.count_ok,
-                            "total_failed": self.count_ng,
-                            "total_fail": self.count_ng,
-                            "total_ok": self.count_ok,
-                            "total_ng": self.count_ng,
-                            "total_unused": total_unused,
-                            "fail_rate_pct": round((self.count_ng / max(1, (self.count_ok + self.count_ng))) * 100, 2),
-                            "ng_rate_pct": round((self.count_ng / max(1, (self.count_ok + self.count_ng))) * 100, 2),
-                            "operator": self.current_user.get("username", "Admin") if hasattr(self, 'current_user') and self.current_user else "Admin",
-                            "records_count": len(records)
-                        }
-                        b_url = self.api_base_url.get().strip() if hasattr(self, 'api_base_url') else None
-                        ep = self.api_endpoint_submit_batch.get().strip() if hasattr(self, 'api_endpoint_submit_batch') else None
-                        key = self.api_key.get().strip() if hasattr(self, 'api_key') else None
-                        try:
-                            tout = float(self.api_timeout.get().strip())
-                        except Exception:
-                            tout = 5.0
-                        def _send_batch_api():
-                            ok, res = self.api_manager.send_batch_summary(
-                                batch_summary,
-                                base_url=b_url,
-                                endpoint=ep,
-                                api_key=key,
-                                timeout=tout
-                            )
-                            if ok:
-                                self.log_msg(f"[API] Sukses sinkronisasi ringkasan batch ke Sistem Utama.")
-                            else:
-                                self.log_msg(f"[API WARNING] Gagal sinkronisasi batch ke Sistem Utama: {res}")
-                        threading.Thread(target=_send_batch_api, daemon=True).start()
 
                     # Hapus data batch yang selesai dari antrean master (mendukung PO null & PO tambahan dari Live Append)
                     if batch_cur:
@@ -9708,77 +9468,16 @@ class OmegaBatchApp:
         webbrowser.open("http://127.0.0.1:5022")
 
     # ==========================================
-    # 6. INTEGRASI REST API SISTEM UTAMA (v2.0)
+    # 6. EMBEDDED WEB ANALYTICS SERVER (PORT 5022)
     # ==========================================
-    def _on_api_enable_toggle(self):
-        """Handler saat checkbox aktifasi integrasi API diubah oleh operator"""
-        is_en = bool(self.api_enabled.get())
-        if hasattr(self, 'api_manager'):
-            self.api_manager.config["api_enabled"] = is_en
-        self.update_hardware_indicators()
-        status_str = "Diaktifkan" if is_en else "Dinonaktifkan"
-        self.log_msg(f"[API] Integrasi API Sistem Utama {status_str}.")
-
-    def test_api_connection(self):
-        """Uji koneksi ping / health-check HTTP ke Sistem Utama secara non-blocking (S2)"""
-        base_url = self.api_base_url.get().strip()
-        api_key = self.api_key.get().strip()
-        try:
-            timeout_sec = float(self.api_timeout.get().strip())
-        except Exception:
-            timeout_sec = 5.0
-
-        self.api_status_text.set("Menghubungkan...")
-        if hasattr(self, 'lbl_api_status'):
-            self.lbl_api_status.config(fg="#f59e0b", bg="#fef3c7")
-        self.log_msg(f"[API] Menguji koneksi HTTP ke Sistem Utama: {base_url}...")
-
-        def _worker():
-            success, msg, latency = self.api_manager.test_connection(base_url, api_key, timeout_sec)
-            def _on_done():
-                if success:
-                    self.api_status_text.set(f"Terhubung ({latency:.0f} ms)")
-                    if hasattr(self, 'lbl_api_status'):
-                        self.lbl_api_status.config(fg="#10b981", bg="#ecfdf5")
-                    self.log_msg(f"[API] Terhubung ke Sistem Utama! Latensi: {latency:.1f} ms. {msg}")
-                    messagebox.showinfo(
-                        "Koneksi API Berhasil",
-                        f"Berhasil terhubung ke Sistem Utama!\n\n"
-                        f"Base URL: {base_url}\n"
-                        f"Latensi Jaringan: {latency:.1f} ms\n"
-                        f"Respon: {msg}",
-                        parent=self.root
-                    )
-                else:
-                    self.api_status_text.set("Terputus / Gagal")
-                    if hasattr(self, 'lbl_api_status'):
-                        self.lbl_api_status.config(fg="#ef4444", bg="#fef2f2")
-                    self.log_msg(f"[API GAGAL] {msg}")
-                    messagebox.showerror(
-                        "Koneksi API Gagal",
-                        f"Tidak dapat menjangkau Sistem Utama:\n\n{msg}\n\n"
-                        f"Tips:\n"
-                        f"- Pastikan server ERP / MES aktif di port yang benar.\n"
-                        f"- Periksa kabel LAN atau rute jaringan ke host {base_url}.\n"
-                        f"- Jika server belum online, gunakan opsi 'Load File' Excel sebagai cadangan.",
-                        parent=self.root
-                    )
-                self.update_hardware_indicators()
-            try:
-                self.root.after(0, _on_done)
-            except Exception:
-                pass
-
-        threading.Thread(target=_worker, daemon=True).start()
-
     def start_api_server(self):
-        """Menjalankan Embedded REST API & Analytics Server (Port 5022) di background thread"""
+        """Menjalankan Embedded Web Analytics Server (Port 5022) di background thread"""
         try:
             if not hasattr(self, 'flask_instance'):
                 self.flask_instance = AnalyticsServer(
                     history_log_file=self.history_log_file,
                     app_status_callback=self.get_system_status_dict,
-                    work_order_callback=self.on_work_order_pushed
+                    work_order_callback=None
                 )
                 self.flask_thread = threading.Thread(
                     target=lambda: self.flask_instance.run(port=5022),
@@ -9845,399 +9544,6 @@ class OmegaBatchApp:
             }
         except Exception as e:
             return {"error": str(e), "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
-
-    def on_work_order_pushed(self, payload):
-        """Handler saat Sistem Utama mengirim POST /api/v1/work-order/push ke Omega MX"""
-        wo_id = payload.get("work_order_id", "Unknown")
-        def _handle_push():
-            sku = payload.get("sku_code", "")
-            qty = payload.get("target_qty", len(payload.get("items", [])))
-            msg = (
-                f"Sistem Utama (ERP / MES) me-push Work Order baru ke mesin ini!\n\n"
-                f"- No. Work Order: {wo_id}\n"
-                f"- SKU: {sku}\n"
-                f"- Target Produksi: {qty} Box\n\n"
-                f"Apakah Anda ingin memuat data ini ke antrean cetak & QC sekarang?"
-            )
-            if messagebox.askyesno("Work Order Baru Diterima (API Push)", msg, parent=self.root):
-                self._apply_work_order_to_production(payload)
-        self.root.after(0, _handle_push)
-        return True, f"Work Order {wo_id} diterima oleh HMI Omega MX."
-
-    def _apply_work_order_to_production(self, wo):
-        """Menerapkan payload Work Order dari API ke DataFrame dan antrean produksi"""
-        try:
-            res = self.api_manager.parse_work_order_to_dataframe(wo)
-            if isinstance(res, tuple):
-                df, parse_msg = res
-            else:
-                df = res
-
-            if df is None or len(df) == 0:
-                messagebox.showwarning("Data Kosong", "Work Order tidak memiliki data item untuk diproduksi.", parent=self.root)
-                return False
-
-            wo_id = str(wo.get("work_order_id", "WO_BATCH"))
-            sku_code = str(wo.get("sku_code", "SKU"))
-
-            self.df = df
-            self.current_filename = f"API_{wo_id}_{sku_code}"
-            self.current_work_order_id = wo_id
-            self.total_load_data = len(self.df)
-            self.stat_total.set(str(self.total_load_data))
-
-            if hasattr(self, 'lbl_file_chip'):
-                self.lbl_file_chip.config(text=self._format_chip_text(f"API: {wo_id} ({sku_code})"))
-            if hasattr(self, 'draw_progress_gauge'):
-                self.draw_progress_gauge(0, self.total_load_data, 0)
-
-            self.resumed_checkpoint = None
-            self.checkpoint_judged_map = {}
-            self.reset_stats()
-
-            cols = self.df.columns.tolist()
-            self.cb_sku['values'] = cols
-            self.cb_qr['values'] = cols
-            self.cb_matl['values'] = cols
-
-            # Deteksi cerdas kolom (cocok dengan format Excel: ProductSKU, CouponCode_R1, MaterialCode)
-            sku_cand = next((c for c in cols if any(k in c.lower() for k in ["productsku", "sku"])), cols[0] if cols else "")
-            qr_cand = next((c for c in cols if any(k in c.lower() for k in ["couponcode_r1", "coupon", "qr", "kupon"])), cols[1] if len(cols) > 1 else "")
-            mat_cand = next((c for c in cols if any(k in c.lower() for k in ["materialcode", "matl", "material", "mat"])), cols[2] if len(cols) > 2 else "")
-
-            if sku_cand: self.sel_sku.set(sku_cand)
-            if qr_cand: self.sel_qr.set(qr_cand)
-            if mat_cand: self.sel_matl.set(mat_cand)
-
-            self.update_table()
-            self.log_msg(f"[API] Berhasil memuat data Work Order: {wo_id} ({self.total_load_data} item)")
-
-            threading.Thread(target=self.auto_start_printer, daemon=True).start()
-
-            if not (getattr(self, 'is_listening1', False) or getattr(self, 'is_listening2', False)):
-                ans = messagebox.askyesno(
-                    tr("wo_load_success_title"),
-                    tr("wo_load_scanner_prompt", wo_id=wo_id, total=self.total_load_data),
-                    parent=self.root
-                )
-                if ans:
-                    self.connect_all_scanners()
-
-            # --- 10-DETIK WARM-UP LOCK UNTUK KEAMANAN HARDWARE & OPERATOR ---
-            self.start_warmup_lock(10)
-            return True
-        except Exception as e:
-            messagebox.showerror(tr("wo_load_error_title"), tr("wo_load_error_msg", err=str(e)), parent=self.root)
-            self.log_msg(f"[API ERROR] Gagal memuat data Work Order: {e}")
-            return False
-
-    def open_fetch_api_dialog(self):
-        """Membuka dialog modal untuk menarik daftar Work Order aktif dari API Sistem Utama"""
-        win = tk.Toplevel(self.root)
-        win.title(tr("wo_win_title"))
-        win.configure(bg="#f1f5f9")
-        win.geometry("860x540")
-        win.minsize(780, 460)
-        win.transient(self.root)
-        win.grab_set()
-
-        # Center window
-        win.update_idletasks()
-        w = win.winfo_width(); h = win.winfo_height()
-        x = max(0, (win.winfo_screenwidth() // 2) - (w // 2))
-        y = max(0, (win.winfo_screenheight() // 2) - (h // 2))
-        win.geometry(f"{w}x{h}+{x}+{y}")
-
-        # Top Bar
-        top_f = tk.Frame(win, bg="#0f172a", padx=16, pady=12)
-        top_f.pack(fill=tk.X)
-
-        tk.Label(
-            top_f,
-            text=tr("wo_hdr_title"),
-            font=("Segoe UI", 11, "bold"),
-            fg="#f8fafc",
-            bg="#0f172a"
-        ).pack(anchor="w")
-
-        base_url_display = self.api_base_url.get().strip() or "http://192.168.1.50:8000/api/v1"
-        tk.Label(
-            top_f,
-            text=tr("fetch_target_server", url=f"{base_url_display}{self.api_endpoint_work_orders.get().strip()}"),
-            font=("Segoe UI", 8),
-            fg="#94a3b8",
-            bg="#0f172a"
-        ).pack(anchor="w", pady=(2, 0))
-
-        # Main Content
-        body_f = ttk.Frame(win, style="Surface.TFrame", padding="12")
-        body_f.pack(fill=tk.BOTH, expand=True)
-
-        # Toolbar & Filter
-        tb_f = ttk.Frame(body_f, style="Surface.TFrame")
-        tb_f.pack(fill=tk.X, pady=(0, 8))
-
-        lbl_status_fetch = ttk.Label(tb_f, text=tr("wo_lbl_preparing"), style="Surface.TLabel", font=("Segoe UI", 9, "italic"))
-        lbl_status_fetch.pack(side=tk.LEFT)
-
-        btn_refresh = ttk.Button(tb_f, text=tr("wo_btn_refresh"))
-        btn_refresh.pack(side=tk.RIGHT)
-
-        # Card Treeview Daftar WO
-        wo_card = tk.Frame(
-            body_f, bg="#ffffff", relief="flat", bd=0,
-            highlightthickness=1, highlightbackground="#cbd5e1", highlightcolor="#cbd5e1"
-        )
-        wo_card.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-
-        columns = ("wo_id", "sku_code", "sku_name", "batch_no", "qty", "status", "priority")
-        wo_tree = ttk.Treeview(wo_card, columns=columns, show="headings", selectmode="browse")
-        wo_tree.heading("wo_id", text=tr("wo_col_id"))
-        wo_tree.heading("sku_code", text=tr("wo_col_sku"))
-        wo_tree.heading("sku_name", text=tr("wo_col_name"))
-        wo_tree.heading("batch_no", text=tr("wo_col_batch"))
-        wo_tree.heading("qty", text=tr("wo_col_qty"))
-        wo_tree.heading("status", text=tr("wo_col_status"))
-        wo_tree.heading("priority", text=tr("wo_col_prio"))
-
-        wo_tree.column("wo_id", width=140, anchor=tk.W)
-        wo_tree.column("sku_code", width=110, anchor=tk.W)
-        wo_tree.column("sku_name", width=220, anchor=tk.W)
-        wo_tree.column("batch_no", width=110, anchor=tk.CENTER)
-        wo_tree.column("qty", width=90, anchor=tk.CENTER)
-        wo_tree.column("status", width=90, anchor=tk.CENTER)
-        wo_tree.column("priority", width=80, anchor=tk.CENTER)
-
-        tree_scroll = ttk.Scrollbar(wo_card, orient=tk.VERTICAL, command=wo_tree.yview)
-        wo_tree.configure(yscrollcommand=tree_scroll.set)
-        tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        wo_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-
-        # Detail Info Box
-        detail_card = ttk.LabelFrame(body_f, text=tr("wo_grp_detail"), padding="10")
-        detail_card.pack(fill=tk.X, pady=(8, 0))
-
-        lbl_detail_wo = ttk.Label(
-            detail_card,
-            text=tr("wo_lbl_select_hint"),
-            font=("Segoe UI", 8),
-            foreground="#475569"
-        )
-        lbl_detail_wo.pack(anchor="w")
-
-        # Bottom Buttons
-        bottom_f = ttk.Frame(win, style="Surface.TFrame", padding="12")
-        bottom_f.pack(fill=tk.X)
-
-        btn_cfg = ttk.Button(
-            bottom_f,
-            text=tr("wo_btn_cfg"),
-            command=lambda: [win.destroy(), self.switch_nav("conn")]
-        )
-        btn_cfg.pack(side=tk.LEFT)
-
-        btn_fallback = ttk.Button(
-            bottom_f,
-            text=tr("wo_btn_excel"),
-            command=lambda: [win.destroy(), self.load_file()]
-        )
-        btn_fallback.pack(side=tk.LEFT, padx=8)
-
-        btn_close = ttk.Button(bottom_f, text=tr("wo_btn_cancel"), command=win.destroy)
-        btn_close.pack(side=tk.RIGHT, padx=(8, 0))
-
-        btn_load_wo = tk.Button(
-            bottom_f,
-            text=tr("wo_btn_load"),
-            font=("Segoe UI", 9, "bold"),
-            bg="#16a34a",
-            fg="#ffffff",
-            activebackground="#15803d",
-            activeforeground="#ffffff",
-            relief="flat",
-            bd=0,
-            padx=14,
-            pady=5,
-            cursor="hand2",
-            state=tk.DISABLED
-        )
-        btn_load_wo.pack(side=tk.RIGHT)
-        self._bind_hover(btn_load_wo, "#16a34a", "#15803d")
-
-        fetched_orders_map = {}
-
-        def _on_item_select(event):
-            sel = wo_tree.selection()
-            if not sel:
-                btn_load_wo.config(state=tk.DISABLED)
-                return
-            item_id = sel[0]
-            wo_obj = fetched_orders_map.get(item_id)
-            if wo_obj:
-                btn_load_wo.config(state=tk.NORMAL)
-                wo_no = wo_obj.get("work_order_id", "-")
-                sku = wo_obj.get("sku_code", "-")
-                name = wo_obj.get("sku_name", "-")
-                qty = wo_obj.get("target_qty", len(wo_obj.get("items", [])))
-                batch = wo_obj.get("batch_no", "-")
-                note = wo_obj.get("notes", "-")
-                lbl_detail_wo.config(
-                    text=f"WO: {wo_no}  |  SKU: {sku} - {name}  |  Batch: {batch}  |  Target: {qty} Box\nNotes: {note}"
-                )
-
-        wo_tree.bind("<<TreeviewSelect>>", _on_item_select)
-
-        def _do_load_selected():
-            sel = wo_tree.selection()
-            if not sel:
-                return
-            wo_obj = fetched_orders_map.get(sel[0])
-            if wo_obj:
-                win.destroy()
-                self._apply_work_order_to_production(wo_obj)
-
-        btn_load_wo.config(command=_do_load_selected)
-        wo_tree.bind("<Double-1>", lambda e: _do_load_selected())
-
-        def _fetch_data():
-            lbl_status_fetch.config(text=tr("wo_lbl_connecting"))
-            btn_refresh.config(state=tk.DISABLED)
-            btn_load_wo.config(state=tk.DISABLED)
-            wo_tree.delete(*wo_tree.get_children())
-            fetched_orders_map.clear()
-
-            base_u = self.api_base_url.get().strip()
-            key_u = self.api_key.get().strip()
-            try:
-                tout = float(self.api_timeout.get().strip())
-            except Exception:
-                tout = 5.0
-
-            def _thread_fn():
-                try:
-                    res = self.api_manager.fetch_active_work_orders(
-                        base_url=base_u,
-                        endpoint=self.api_endpoint_work_orders.get().strip(),
-                        api_key=key_u,
-                        timeout=tout
-                    )
-                    if isinstance(res, tuple) and len(res) >= 2:
-                        success = bool(res[0])
-                        data_or_msg = res[1]
-                    else:
-                        success = False
-                        data_or_msg = "Format respons API tidak valid."
-                except Exception as ex:
-                    success = False
-                    data_or_msg = f"Koneksi gagal: {str(ex)}"
-
-                def _ui_update():
-                    btn_refresh.config(state=tk.NORMAL)
-                    if success and isinstance(data_or_msg, list) and len(data_or_msg) > 0:
-                        count = len(data_or_msg)
-                        lbl_status_fetch.config(text=tr("wo_lbl_found", count=count))
-                        for idx, wo in enumerate(data_or_msg):
-                            node_id = f"wo_{idx}"
-                            fetched_orders_map[node_id] = wo
-                            wo_tree.insert(
-                                "",
-                                tk.END,
-                                iid=node_id,
-                                values=(
-                                    wo.get("work_order_id", "-"),
-                                    wo.get("sku_code", "-"),
-                                    wo.get("sku_name", "-"),
-                                    wo.get("batch_no", "-"),
-                                    wo.get("target_qty", len(wo.get("items", []))),
-                                    wo.get("status", "ACTIVE"),
-                                    wo.get("priority", "NORMAL")
-                                )
-                            )
-                        # Auto-select baris pertama
-                        first_id = f"wo_0"
-                        wo_tree.selection_set(first_id)
-                        wo_tree.focus(first_id)
-                        _on_item_select(None)
-                    else:
-                        err_text = str(data_or_msg) if not success else tr("wo_lbl_empty")
-                        lbl_status_fetch.config(text=f"{err_text}")
-                        lbl_detail_wo.config(text=f"{err_text}")
-                win.after(0, _ui_update)
-
-            threading.Thread(target=_thread_fn, daemon=True).start()
-
-        btn_refresh.config(command=_fetch_data)
-        # Jalankan penarikan data awal
-        _fetch_data()
-
-    def open_api_contract_dialog(self):
-        """Membuka dialog referensi dokumentasi spesifikasi payload REST API (v2.0)"""
-        win = tk.Toplevel(self.root)
-        win.title(tr("spec_win_title"))
-        win.configure(bg="#f1f5f9")
-        win.geometry("860x580")
-        win.minsize(720, 480)
-        win.transient(self.root)
-
-        # Header
-        top_f = tk.Frame(win, bg="#0f172a", padx=16, pady=12)
-        top_f.pack(fill=tk.X)
-
-        tk.Label(
-            top_f,
-            text=tr("spec_header_title"),
-            font=("Segoe UI", 11, "bold"),
-            fg="#f8fafc",
-            bg="#0f172a"
-        ).pack(anchor="w")
-
-        tk.Label(
-            top_f,
-            text=tr("spec_header_sub"),
-            font=("Segoe UI", 8),
-            fg="#94a3b8",
-            bg="#0f172a"
-        ).pack(anchor="w", pady=(2, 0))
-
-        # Text Area dengan Scrollbar
-        txt_frame = ttk.Frame(win, style="Surface.TFrame", padding="12")
-        txt_frame.pack(fill=tk.BOTH, expand=True)
-
-        scrollbar = ttk.Scrollbar(txt_frame)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-
-        txt_docs = tk.Text(
-            txt_frame,
-            wrap=tk.WORD,
-            yscrollcommand=scrollbar.set,
-            bg="#0f172a",
-            fg="#e2e8f0",
-            insertbackground="#ffffff",
-            font=("Consolas", 9),
-            relief="flat",
-            bd=0,
-            padx=12,
-            pady=12
-        )
-        txt_docs.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.config(command=txt_docs.yview)
-
-        # Ambil dokumentasi markdown dari APIManager
-        doc_content = self.api_manager.get_api_documentation_markdown()
-        txt_docs.insert(tk.END, doc_content)
-        txt_docs.config(state=tk.DISABLED)
-
-        # Bottom Bar
-        bot_f = ttk.Frame(win, style="Surface.TFrame", padding="12")
-        bot_f.pack(fill=tk.X)
-
-        def _copy_clipboard():
-            self.root.clipboard_clear()
-            self.root.clipboard_append(doc_content)
-            messagebox.showinfo(tr("msg_copied"), tr("msg_copied_detail"), parent=win)
-
-        ttk.Button(bot_f, text=tr("btn_copy_spec"), command=_copy_clipboard).pack(side=tk.LEFT)
-        ttk.Button(bot_f, text=tr("btn_close"), command=win.destroy).pack(side=tk.RIGHT)
 
     # ==========================================
     # 8. PENGATURAN MASTER & MANAJEMEN PENGGUNA
@@ -10528,7 +9834,6 @@ class OmegaBatchApp:
             if hasattr(self, 'btn_filter_ng'): self.btn_filter_ng.config(text=tr("btn_filter_ng"))
             if hasattr(self, 'lbl_data_source'): self.lbl_data_source.config(text=tr("lbl_data_source"))
             if hasattr(self, 'btn_load'): self.btn_load.config(text=tr("btn_select_file"))
-            if hasattr(self, 'btn_api'): self.btn_api.config(text=tr("btn_fetch_api"))
             if hasattr(self, 'lbl_file_chip'):
                 if getattr(self, 'selected_po', '') and getattr(self, 'selected_batch', ''):
                     summary = self.data_manager.get_batch_summary(self.selected_po, self.selected_batch)
@@ -10652,24 +9957,6 @@ class OmegaBatchApp:
                 self.btn_petani_sec_vis.config(text=tr("btn_hide_key") if self.var_show_petani_secret.get() else tr("btn_show_key"))
             if hasattr(self, 'btn_test_petani_api'): self.btn_test_petani_api.config(text=tr("btn_test_petani_api"))
             if hasattr(self, 'btn_save_petani_api'): self.btn_save_petani_api.config(text=tr("btn_save_cfg"))
-
-            if hasattr(self, 'api_frame'): self.api_frame.config(text=tr("conn_api_group"))
-            if hasattr(self, 'chk_api_enable'): self.chk_api_enable.config(text=tr("chk_api_enable"))
-            if hasattr(self, 'lbl_api_mode_info'): self.lbl_api_mode_info.config(text=tr("lbl_api_proto_info"))
-            if hasattr(self, 'lbl_api_base_url'): self.lbl_api_base_url.config(text=tr("lbl_api_base_url"))
-            if hasattr(self, 'lbl_api_timeout'): self.lbl_api_timeout.config(text=tr("lbl_api_timeout"))
-            if hasattr(self, 'lbl_api_key'): self.lbl_api_key.config(text=tr("lbl_api_key"))
-            if hasattr(self, 'btn_key_vis'):
-                self.btn_key_vis.config(text=tr("btn_hide_key") if self.var_show_api_key.get() else tr("btn_show_key"))
-            if hasattr(self, 'lbl_ep_wo'): self.lbl_ep_wo.config(text=tr("lbl_ep_wo"))
-            if hasattr(self, 'lbl_ep_batch'): self.lbl_ep_batch.config(text=tr("lbl_ep_batch"))
-            if hasattr(self, 'lbl_ep_box'): self.lbl_ep_box.config(text=tr("lbl_ep_box"))
-            if hasattr(self, 'chk_auto_sync_batch'): self.chk_auto_sync_batch.config(text=tr("chk_auto_sync_batch"))
-            if hasattr(self, 'chk_auto_sync_box'): self.chk_auto_sync_box.config(text=tr("chk_auto_sync_box"))
-            if hasattr(self, 'btn_test_api'): self.btn_test_api.config(text=tr("btn_test_api"))
-            if hasattr(self, 'btn_save_api'): self.btn_save_api.config(text=tr("btn_save_api"))
-            if hasattr(self, 'btn_sample_api'): self.btn_sample_api.config(text=tr("btn_fetch_wo_now"))
-            if hasattr(self, 'btn_schema_api'): self.btn_schema_api.config(text=tr("btn_api_spec"))
 
             # Tab 5: Master Settings
             if hasattr(self, 'lbl_master_title'): self.lbl_master_title.config(text=tr("master_title"))
@@ -10839,114 +10126,4 @@ class OmegaBatchApp:
             messagebox.showinfo("Pengaturan Disimpan", f"Masa simpan riwayat produksi berhasil diatur ke {days} hari.\nPengecekan duplikasi kupon kardus kini menggunakan batas waktu {days} hari.", parent=self.root)
             self.log_msg(f"[MASTER] Masa simpan riwayat (retensi duplikasi) diatur ke: {days} hari.")
             if hasattr(self, 'lbl_retention_badge'):
-                txt = f"Duplicate Retention: {days} Days" if i18n.get_lang() == "en" else f"Retensi Duplikat: {days} Hari"
-                self.lbl_retention_badge.config(text=txt)
-            if self.df is not None:
-                self.update_table()
-        else:
-            messagebox.showerror("Gagal Menyimpan", "Gagal menyimpan konfigurasi masa simpan ke file sistem.", parent=self.root)
-
-    def run_manual_log_cleanup(self):
-        """Menjalankan pembersihan berkas catatan log tua secara manual"""
-        days = self.data_manager.get_history_retention_days()
-        if not messagebox.askyesno("Konfirmasi Pembersihan Log", f"Sistem akan memeriksa dan menghapus file log teks lama (> {days} hari) serta gambar tangkapan FAIL lama (> 60 hari).\nLanjutkan pembersihan?", parent=self.root):
-            return
-        try:
-            self.data_manager.cleanup_old_logs(days=days)
-            del_imgs = 0
-            if hasattr(self, 'ng_image_manager') and self.ng_image_manager:
-                del_imgs = self.ng_image_manager.cleanup_old_captures(max_age_days=60)
-            messagebox.showinfo("Pembersihan Selesai", f"Pembersihan catatan log lama (> {days} hari) dan {del_imgs} file arsip FAIL lama (> 60 hari) telah selesai dilaksanakan.", parent=self.root)
-            self.log_msg(f"[MASTER] Pembersihan berkas log lama (> {days} hari) & arsip gambar FAIL (> 60 hari, {del_imgs} file) selesai dijalankan.")
-        except Exception as e:
-            messagebox.showerror("Kesalahan", f"Terjadi kesalahan saat pembersihan log: {e}", parent=self.root)
-
-    def export_history_raw_csv(self):
-        """Mengekspor data riwayat produksi ke berkas CSV mentah"""
-        default_name = f"riwayat_produksi_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
-        file_path = filedialog.asksaveasfilename(
-            parent=self.root,
-            title="Simpan Ekspor Data Riwayat Produksi (CSV)",
-            defaultextension=".csv",
-            filetypes=[("Berkas CSV (*.csv)", "*.csv"), ("Semua Berkas (*.*)", "*.*")],
-            initialfile=default_name
-        )
-        if not file_path:
-            return
-
-        f_val = self.history_filter.get()
-        s_date = self.cal_start.get_date().strftime('%Y-%m-%d') if f_val == "by_date" else None
-        e_date = self.cal_end.get_date().strftime('%Y-%m-%d') if f_val == "by_date" else None
-
-        ok = self.data_manager.export_summary_csv(file_path, filter_val=f_val, start_date=s_date, end_date=e_date)
-        if ok:
-            self.log_msg(f"[EKSPOR] Data riwayat produksi berhasil diekspor ke CSV: {file_path}")
-            if messagebox.askyesno("Ekspor Berhasil", f"Data riwayat produksi berhasil disimpan ke:\n{file_path}\n\nApakah Anda ingin membuka folder lokasi berkas?", parent=self.root):
-                try:
-                    folder = os.path.dirname(os.path.abspath(file_path))
-                    os.startfile(folder)
-                except Exception:
-                    pass
-        else:
-            messagebox.showerror("Gagal Ekspor", "Terjadi kesalahan saat menulis berkas CSV riwayat produksi.", parent=self.root)
-
-    def export_raw_coupons_csv_gui(self):
-        """Mengekspor seluruh master database kupon tercetak ke berkas CSV"""
-        default_name = f"master_kupon_tercetak_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
-        file_path = filedialog.asksaveasfilename(
-            parent=self.root,
-            title="Simpan Ekspor Seluruh Master Kupon (CSV)",
-            defaultextension=".csv",
-            filetypes=[("Berkas CSV (*.csv)", "*.csv"), ("Semua Berkas (*.*)", "*.*")],
-            initialfile=default_name
-        )
-        if not file_path:
-            return
-
-        ok = self.data_manager.export_raw_coupons_csv(file_path)
-        if ok:
-            self.log_msg(f"[EKSPOR] Master kupon tercetak berhasil diekspor ke CSV: {file_path}")
-            if messagebox.askyesno("Ekspor Berhasil", f"Seluruh data master kupon berhasil disimpan ke:\n{file_path}\n\nApakah Anda ingin membuka folder lokasi berkas?", parent=self.root):
-                try:
-                    folder = os.path.dirname(os.path.abspath(file_path))
-                    os.startfile(folder)
-                except Exception:
-                    pass
-        else:
-            messagebox.showerror("Gagal Ekspor", "Terjadi kesalahan saat mengekspor database master kupon.", parent=self.root)
-
-    def on_closing(self):
-        """ Memastikan aplikasi tutup total, socket hardware diputus dengan aman, dan CMD kembali normal """
-        if messagebox.askokcancel("Keluar", "Tutup Aplikasi dan Matikan Server?"):
-            self.cancel_warmup_lock()
-            try:
-                self.save_hardware_config(show_msg=False)
-            except Exception: pass
-            if getattr(self, 'current_judgments', 0) > 0 and not getattr(self, 'batch_completed', False):
-                self.save_current_checkpoint()
-            self.is_io_running = False
-            self.is_listening = False
-            self.is_listening1 = False
-            self.is_listening2 = False
-            try:
-                self.printer.disconnect()
-            except Exception: pass
-            try:
-                self.modbus.close_all()
-            except Exception: pass
-            try:
-                if self.scanner1_socket:
-                    self.scanner1_socket.close()
-            except Exception: pass
-            try:
-                if self.scanner2_socket:
-                    self.scanner2_socket.close()
-            except Exception: pass
-            self.root.destroy()
-            sys.exit()
-
-if __name__ == "__main__":
-    root = tk.Tk()
-    root.withdraw()
-    app = OmegaBatchApp(root)
-    root.mainloop()
+... [truncated for diff preview]

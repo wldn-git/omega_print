@@ -365,11 +365,12 @@ class TestVer80PetaniApiAndFailedStatus(unittest.TestCase):
                 app.petani_printer_secret.set(self.mock_srv.expected_secret)
                 app.petani_timeout.set("5")
                 app.is_simulation.set(True)
-                app.api_auto_sync_batch.set(False)
-                app.api_auto_sync_box.set(False)
 
-                # A. Verifikasi tombol oranye di Tab Upload
+                # A. Verifikasi tombol oranye di Tab Upload & panel MES lama sudah dihapus (ver8.1)
                 self.assertTrue(hasattr(app, "btn_upload_petani_api"))
+                self.assertTrue(hasattr(app, "petani_api_frame"))
+                self.assertFalse(hasattr(app, "api_frame"))
+                self.assertFalse(hasattr(app, "api_enabled"))
                 self.assertEqual(app.btn_upload_petani_api.cget("bg").lower(), "#ea580c")
                 self.assertIn("FAILED", app.cb_upload_filter_status["values"])
 
