@@ -257,6 +257,26 @@ class TestVer71NG3xMismatchResync(unittest.TestCase):
             self.app.send_and_read = orig_send
             self.app._resync_sleep = orig_sleep
 
+    def test_06_simulation_panel_has_split_fail_noread_and_mismatch_buttons(self):
+        """Verifikasi tombol simulasi memiliki 2 tombol FAIL: FAIL (NO READ) dan FAIL (MISMATCH)"""
+        self._seed_8_items()
+        self.app.waiting_queue = collections.deque(["batch_1", "batch_2", "batch_3"])
+
+        self.assertEqual(self.app.btn_judge_ng.cget("text"), "FAIL (NO READ)")
+        self.assertEqual(self.app.btn_judge_ng_mismatch.cget("text"), "FAIL (MISMATCH)")
+
+        with patch.object(self.app, "schedule_box_rejection"), \
+             patch.object(self.app, "trigger_ng_capture_update"):
+            # Klik FAIL (NO READ) -> consecutive_ng_has_mismatch tetap False
+            self.app.btn_judge_ng.invoke()
+            self.assertEqual(self.app.consecutive_ng_count, 1)
+            self.assertFalse(self.app.consecutive_ng_has_mismatch)
+
+            # Klik FAIL (MISMATCH) -> consecutive_ng_has_mismatch menjadi True
+            self.app.btn_judge_ng_mismatch.invoke()
+            self.assertEqual(self.app.consecutive_ng_count, 2)
+            self.assertTrue(self.app.consecutive_ng_has_mismatch)
+
 
 if __name__ == "__main__":
     unittest.main()

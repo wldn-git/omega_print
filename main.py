@@ -3960,11 +3960,22 @@ class OmegaBatchApp:
         self.btn_resync_queue.pack(fill=tk.X, pady=(4, 3))
 
         f_j = tk.Frame(self.f_sim_body, bg="#ffffff")
-        f_j.pack(fill=tk.X, pady=2)
+        f_j.pack(fill=tk.X, pady=(2, 2))
         self.btn_judge_ok = ttk.Button(f_j, text=tr("btn_judge_ok"), command=lambda: self.simulate_judge(True))
-        self.btn_judge_ok.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 2))
-        self.btn_judge_ng = ttk.Button(f_j, text=tr("btn_judge_ng"), command=lambda: self.simulate_judge(False))
-        self.btn_judge_ng.pack(side=tk.RIGHT, expand=True, fill=tk.X, padx=(2, 0))
+        self.btn_judge_ok.pack(fill=tk.X)
+
+        f_j_fail = tk.Frame(self.f_sim_body, bg="#ffffff")
+        f_j_fail.pack(fill=tk.X, pady=(2, 2))
+        self.btn_judge_ng = ttk.Button(
+            f_j_fail, text=tr("btn_judge_ng_noread"),
+            command=lambda: self.simulate_judge(False, side1_val="(No Read)", side2_val="(No Read)")
+        )
+        self.btn_judge_ng.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 2))
+        self.btn_judge_ng_mismatch = ttk.Button(
+            f_j_fail, text=tr("btn_judge_ng_mismatch"),
+            command=lambda: self.simulate_judge(False, side1_val="SIM_MISMATCH_QR", side2_val="SIM_MISMATCH_QR")
+        )
+        self.btn_judge_ng_mismatch.pack(side=tk.RIGHT, expand=True, fill=tk.X, padx=(2, 0))
 
         # Card 6: Tombol Akses Web Analytics (Di bawah Alat Simulasi)
         self.card_web_ana = tk.Frame(
@@ -9943,7 +9954,8 @@ class OmegaBatchApp:
             if hasattr(self, 'chk_auto_judge'): self.chk_auto_judge.config(text=tr("chk_auto_judge"))
             if hasattr(self, 'btn_resync_queue'): self.btn_resync_queue.config(text=tr("btn_resync_queue"))
             if hasattr(self, 'btn_judge_ok'): self.btn_judge_ok.config(text=tr("btn_judge_ok"))
-            if hasattr(self, 'btn_judge_ng'): self.btn_judge_ng.config(text=tr("btn_judge_ng"))
+            if hasattr(self, 'btn_judge_ng'): self.btn_judge_ng.config(text=tr("btn_judge_ng_noread"))
+            if hasattr(self, 'btn_judge_ng_mismatch'): self.btn_judge_ng_mismatch.config(text=tr("btn_judge_ng_mismatch"))
 
             # Tab 2: History
             if hasattr(self, 'lbl_hist_title'): self.lbl_hist_title.config(text=tr("hist_title"))
