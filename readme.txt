@@ -1,6 +1,6 @@
 ========================================================================
 INFORMASI RILIS PERANGKAT LUNAK
-OMEGA MX - BATCH PRINTING & QC SYSTEM (Versi 8.1 Release)
+OMEGA MX - BATCH PRINTING & QC SYSTEM (Versi 8.2 Release)
 ========================================================================
 
 Terima kasih telah memilih solusi otomasi industri dari PT SMARTEK SISTEM INOVASI.
@@ -11,7 +11,11 @@ dirancang khusus untuk mengelola produksi Batch Printing menggunakan
 Thermal Inkjet Omega MX, terintegrasi langsung dengan Dual Scanner Keyence (QC Judgement),
 API Petani App (Printer Benderang), dan sistem Modbus I/O (Pusher Rejection, Interlock, & Tower Lamp).
 
-2. FITUR UNGGULAN DI VERSI 8.1 (UPDATE 2026)
+2. FITUR UNGGULAN DI VERSI 8.2 (UPDATE 2026)
+- [NEW v8.2] Checkpoint Recovery & Resume Pasca Mati Listrik / Crash: Saat aplikasi menyala kembali setelah mati listrik atau tertutup mendadak, popup pilihan checkpoint memungkinkan operator langsung memilih 'Lanjutkan Batch (Resume Checkpoint)' untuk memulihkan tampilan halaman Cetak QR persis sebelum off (riwayat judgment TERAKHIR, TOTAL PASS/FAILED, progress %, dan kupon lanjutan #N+1) tanpa upload ulang, atau 'Tutup Batch & Jadikan UNUSED (Auto-Stop)' berotorisasi Admin.
+- [NEW v8.2] Modal Blocking Auto-Reconnect Printer & Auto-Resync Buffer: Ketika printer Omega MX terputus / sedang restart di tengah batch maupun saat melanjutkan checkpoint, muncul modal popup blocking dengan animasi loading berjalan hingga printer kembali online (sekitar ~1 menit), dilanjutkan auto-resync 3 buffer MFD terdepan (STOP -> RESET|2 -> CLR -> 3 MFD) dalam posisi PAUSE siap RESUME (disertai opsi darurat Force Stop Admin).
+- [FIX v8.2] Pembersihan Master Antrean pada Sesi Terhenti (Auto-Stop): Menutup sesi batch yang terhenti mendadak via Auto-Stop kini otomatis menghapus batch tersebut dari master_queue.csv secara tuntas (termasuk batch tanpa nomor PO dan PO tambahan Live Append).
+- [NEW v8.1] Pemisahan Sinyal Modbus 3x FAILED Berturut-turut di Coil O5 (00006): Sinyal latch khusus 3x FAILED terpisah dari O1 (Fault) sampai popup validasi diselesaikan.
 - [NEW v8.1] Penyederhanaan Konektivitas API: Menghapus panel & hook API Sistem Utama (ERP/MES) yang tidak digunakan agar fokus penuh pada integrasi API Petani App (Printer Benderang) dan Web Analytics Dashboard (Port 5022).
 - [NEW v8.0] Integrasi API Petani App (Printer Benderang): Tombol oranye 'Pilih Berkas (API Petani App)' di Tab Upload untuk tarik kupon per batch (POST /api/printer/coupon), konfigurasi kredensial X-Printer-Key & X-Printer-Secret di Tab Koneksi, serta auto-sync hasil kupon (PASS/FAILED/UNUSED) ke POST /api/printer/result pada setiap penutupan batch (Selesai Normal, Force Stop, maupun Auto-Stop Crash Recovery) lengkap dengan tombol Kirim Ulang.
 - [NEW v8.0] Standarisasi Status PASS / FAILED / UNUSED: Penyeragaman istilah FAILED di seluruh GUI, Excel/CSV report, Web Analytics Dashboard (Port 5022), dan API dengan migrasi otomatis riwayat lama (Total_NG / Total_FAIL -> Total_FAILED).
@@ -37,4 +41,4 @@ Developer  : WLDN & Tim Otomasi
 Perusahaan : PT SMARTEK SISTEM INOVASI
 Website    : http://www.smartek.co.id/
 
-Selamat menggunakan Omega MX System V8.1!
+Selamat menggunakan Omega MX System V8.2!

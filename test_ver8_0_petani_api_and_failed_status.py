@@ -429,7 +429,11 @@ class TestVer80PetaniApiAndFailedStatus(unittest.TestCase):
                     "PO": "", "Batch": "NK212-2611-0001", "Tanggal Packing": "03-12-2026 10:00:00",
                     "Status": "PASS", "Scanner 1": "BDR0000001", "Scanner 2": "BDR0000001"
                 })
-                app.check_interrupted_session_on_startup()
+                with patch.object(app, "require_admin_authorization", return_value=True):
+                    app.check_interrupted_session_on_startup()
+                    choice_dlg = getattr(app, "_last_checkpoint_choice_dlg", None)
+                    self.assertIsNotNone(choice_dlg)
+                    choice_dlg.btn_autostop.invoke()
                 deadline = time.time() + 6.0
                 while time.time() < deadline:
                     root.update()

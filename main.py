@@ -5581,8 +5581,8 @@ class OmegaBatchApp:
                 messagebox.showerror(tr("load_error_title"), tr("load_error_msg", err=str(e)))
                 self.log_msg(f"ERROR Load File: {str(e)}")
 
-    def auto_start_printer(self):
-        """Inisialisasi printer saat Load File/Batch berhasil (Berjalan di background thread - S6)"""
+    def auto_start_printer(self, start_index: int = 0):
+        """Inisialisasi printer saat Load File/Batch atau Resume Checkpoint berhasil (Berjalan di background thread - ver8.2)"""
         self.is_auto_starting = True
         try:
             if not getattr(self, 'is_printing', False):
@@ -5596,15 +5596,20 @@ class OmegaBatchApp:
                 self.send_and_read("CLR")
                 time.sleep(0.3)
 
-                # 3. MFD: Mengirim Kupon #1 ke printer
+                # 3. MFD: Mengirim Kupon pertama yang belum dicetak (index start_index) ke printer
                 f_sku, f_qr, f_mat = None, None, None
+                idx_eff = max(0, int(start_index or 0))
                 if hasattr(self, 'raw_master_batch_data') and self.raw_master_batch_data:
-                    first_row = self.raw_master_batch_data[0]
+                    if idx_eff < len(self.raw_master_batch_data):
+                        first_row = self.raw_master_batch_data[idx_eff]
+                    else:
+                        first_row = self.raw_master_batch_data[0]
                     f_sku = first_row.get("SKU", "-")
                     f_qr  = first_row.get("Coupon", "-")
                     f_mat = first_row.get("Material", "-")
                 elif hasattr(self, 'table_items_data') and self.table_items_data:
-                    first_k = next(iter(self.table_items_data))
+                    keys_list = list(self.table_items_data.keys())
+                    first_k = keys_list[idx_eff] if idx_eff < len(keys_list) else keys_list[0]
                     r = self.table_items_data[first_k]
                     f_sku = r.get("sku", "-")
                     f_qr  = r.get("qr", "-")
@@ -5612,7 +5617,7 @@ class OmegaBatchApp:
 
                 if f_qr and f_qr != "-":
                     init_mfd = f"MFD|SKU01:{f_sku}|QRC02:{f_qr}|MAT03:{f_mat}"
-                    self.log_msg(f"-> [Auto-Start] 3. Mengirim Kupon #1 ({f_qr}) ke printer...")
+                    self.log_msg(f"-> [Auto-Start] 3. Mengirim Kupon #{idx_eff + 1} ({f_qr}) ke printer...")
                     mfd_reply = self.send_and_read(init_mfd)
                     if mfd_reply and not mfd_reply.startswith("ERROR_CONN:") and "ERR" not in mfd_reply.upper():
                         self.preloaded_coupon_qr = f_qr
@@ -5913,8 +5918,14 @@ class OmegaBatchApp:
             )
 
         all_items = self.tree.get_children()
+        resumed_idx = int(getattr(self, '_resumed_start_index', 0) or 0)
         if getattr(self, 'batch_item_keys', None):
-            items_to_print = list(self.batch_item_keys)
+            if resumed_idx > 0 and resumed_idx < len(self.batch_item_keys):
+                items_to_print = list(self.batch_item_keys[resumed_idx:])
+            elif resumed_idx >= len(self.batch_item_keys):
+                items_to_print = []
+            else:
+                items_to_print = list(self.batch_item_keys)
         elif all_items:
             # Filter hanya data yang BUKAN duplikat, BELUM pernah selesai di-judge, dan BUKAN UNUSED
             items_to_print = [
@@ -5959,21 +5970,28 @@ class OmegaBatchApp:
         self.ng_boxes_waiting_reject.clear()
         self.ng_list.clear()
         
-        # Hitung data yang sebelumnya sudah di-judge agar counter progres akurat
+        # Hitung data yang sebelumnya sudah di-judge agar counter progres akurat (termasuk Checkpoint Resume ver8.2)
         already_ok_items = [it for it in all_items if 'ok' in self.tree.item(it, 'tags')]
         already_ng_items = [it for it in all_items if 'ng' in self.tree.item(it, 'tags')]
-        if not already_ok_items and not already_ng_items:
-            self.history_records.clear()
-            self.batch_start_time = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        self.print_cycle = 1         
-        self.count_ok = len(already_ok_items)
-        self.count_ng = len(already_ng_items)
-        self.current_judgments = len(already_ok_items) + len(already_ng_items)
+        if resumed_idx > 0 and getattr(self, 'history_records', None):
+            self.count_ok = sum(1 for r in self.history_records if str(r.get("Status", "")).upper() in ("PASS", "OK"))
+            self.count_ng = sum(1 for r in self.history_records if str(r.get("Status", "")).upper() in ("FAILED", "FAIL", "NG", "REMOVED"))
+            self.current_judgments = len(self.history_records)
+            if not getattr(self, 'batch_start_time', None):
+                self.batch_start_time = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        else:
+            if not already_ok_items and not already_ng_items:
+                self.history_records.clear()
+                self.batch_start_time = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            self.count_ok = len(already_ok_items)
+            self.count_ng = len(already_ng_items)
+            self.current_judgments = len(already_ok_items) + len(already_ng_items)
+        self.print_cycle = 1
         for item in items_to_print:
             if item in self.tree.get_children():
                 self.tree.item(item, tags=())
 
-        self.expected_total_judgments = getattr(self, 'total_valid_print_data', len(items_to_print))
+        self.expected_total_judgments = getattr(self, 'total_valid_print_data', len(items_to_print) + self.current_judgments)
         self.is_printing = True
         self.is_spooling = True
         self.batch_completed = False
@@ -5984,7 +6002,8 @@ class OmegaBatchApp:
         self.consecutive_ng_has_mismatch = False
         self.cascade_warning_active = False
         self.is_resyncing_printer = False
-        self.printer_cstatus_offset = 0
+        self.printer_cstatus_offset = self.current_judgments if resumed_idx > 0 else 0
+        self._resumed_start_index = 0
         self._spool_idx = 0
 
         if self.check_is_simulation():
@@ -6351,10 +6370,15 @@ class OmegaBatchApp:
                 )
             self.current_judgments = self.count_ok + self.count_ng
 
-            # Inisialisasi Write-Ahead Session Journaling (ver6.0)
+            # Inisialisasi Write-Ahead Session Journaling (ver6.0 / ver8.2 Checkpoint Resume)
             try:
+                all_session_keys = (
+                    list(self.batch_item_keys)
+                    if getattr(self, 'batch_item_keys', None) and len(self.batch_item_keys) >= len(items_to_print)
+                    else list(items_to_print)
+                )
                 raw_coupons_list = []
-                for itm in items_to_print:
+                for itm in all_session_keys:
                     row_item = self.table_items_data.get(itm) if hasattr(self, 'table_items_data') else None
                     if row_item:
                         raw_coupons_list.append({
@@ -6382,7 +6406,8 @@ class OmegaBatchApp:
                     total_target=self.expected_total_judgments,
                     raw_coupons=raw_coupons_list,
                     start_time=getattr(self, 'batch_start_time', None),
-                    is_petani_api=bool(getattr(self, 'current_batch_is_petani_api', False))
+                    is_petani_api=bool(getattr(self, 'current_batch_is_petani_api', False)),
+                    existing_judged_records=list(getattr(self, 'history_records', []) or [])
                 )
             except Exception as e_sess:
                 print(f"[SESSION START ERROR] {e_sess}")
@@ -6514,53 +6539,58 @@ class OmegaBatchApp:
                         else:
                             err_detail = reply if reply else "No Reply"
                             self.log_msg(f"[PRINTER] Upaya {attempt}/{max_retries} kirim No.{item_no} gagal ({err_detail}). Menghubungkan ulang...")
-                            time.sleep(1.0)
+                            time.sleep(float(getattr(self, '_mfd_retry_delay', 1.0)))
 
-                    # Jika tetap gagal setelah 3x percobaan, lakukan Auto-Pause dan beri notifikasi ke operator
+                    # Jika tetap gagal setelah 3x percobaan: Auto-Pause + Modal Blocking Auto-Reconnect & Resync Buffer (ver8.2)
                     if not send_success:
                         if getattr(self, 'stop_requested', False):
                             break
-                        self.log_msg(f"[ALARM PRINTER] Komunikasi ke printer terputus pada data No.{item_no}! Batch otomatis di-PAUSE.")
+                        with self._batch_append_lock:
+                            if self._spool_idx == idx + 1:
+                                self._spool_idx = idx
+                        self.printer_connected = False
                         self.pause_requested = True
-                        self._sync_pause_button_ui()
-                        self._sync_conveyor_permissive()
+                        self.log_msg(f"[ALARM PRINTER] Komunikasi ke printer terputus pada data No.{item_no}! Batch otomatis di-PAUSE dan menunggu printer terhubung kembali...")
 
-                        def _ask_reconnect(no=item_no, sku=txt_sku):
-                            ans = messagebox.askretrycancel(
-                                "Komunikasi Printer Terputus",
-                                f"Gagal mengirim data No.{no} ({sku}) ke Printer Omega MX!\n"
-                                f"Koneksi jaringan LAN/TCP ke {self.ip_addr.get()}:{self.ip_port.get()} terputus.\n\n"
-                                f"Periksa kabel LAN atau daya printer, lalu klik 'Retry' untuk mencoba lagi, "
-                                f"atau 'Cancel' untuk menghentikan batch.",
-                                parent=self.root
-                            )
-                            if ans:
-                                self.pause_requested = False
-                            else:
-                                self.stop_requested = True
-                                self.pause_requested = False
+                        reconnect_done_ev = threading.Event()
+                        outcome = {"action": None}
+
+                        def _on_printer_reconnected():
+                            self.log_msg("-> [AUTO-RECOVERY PRINTER] Printer kembali terhubung! Menyinkronkan ulang 3 buffer MFD terdepan...")
+                            self.resync_printer_buffer_sequence(run_async=False)
+                            outcome["action"] = "reconnected"
+                            reconnect_done_ev.set()
+
+                        def _on_printer_abort():
+                            outcome["action"] = "abort"
+                            self.stop_requested = True
+                            self.pause_requested = False
+                            reconnect_done_ev.set()
+                            self.schedule_gui_callback(lambda: self.stop_batch_printing(skip_confirm=True))
+
+                        def _open_mid_batch_modal(_item_no=item_no, _txt_qr=txt_qr):
+                            self.update_hardware_indicators()
                             self._sync_pause_button_ui()
                             self._sync_conveyor_permissive()
+                            self.show_printer_reconnect_modal(
+                                mode="mid_batch",
+                                context_info=f"Kupon tertunda: No.{_item_no} ({_txt_qr})",
+                                on_reconnected=_on_printer_reconnected,
+                                on_abort=_on_printer_abort
+                            )
 
-                        try:
-                            self.root.after(100, _ask_reconnect)
-                        except Exception:
-                            pass
+                        self.schedule_gui_callback(_open_mid_batch_modal)
 
-                        # Tunggu sampai operator memutuskan Retry atau Stop
-                        while getattr(self, 'pause_requested', False):
-                            time.sleep(0.3)
+                        # Tunggu sampai printer berhasil reconnect + resync ATAU operator Force Stop
+                        reconnect_done_ev.wait()
 
-                        if getattr(self, 'stop_requested', False):
-                            break
-
-                        # Coba kirim ulang satu kali
-                        reply = self.send_and_read(mfd_payload)
-                        if reply is None or reply.startswith("ERROR_CONN:") or reply.startswith("ERR") or "ERROR" in reply.upper():
-                            self.log_msg(f"[ERROR FATAL] Tetap gagal mengirim data No.{item_no} (Respon: {reply}). Menghentikan batch.")
+                        if outcome["action"] == "reconnected" and not getattr(self, 'stop_requested', False):
+                            # Resync sudah memuat 3 buffer terdepan & memundurkan _spool_idx;
+                            # loop akan menunggu di pause_requested sampai operator klik RESUME (START)
+                            continue
+                        else:
                             send_aborted = True
                             break
-                        send_success = True
 
                 if not send_success:
                     send_aborted = True
@@ -8340,31 +8370,600 @@ class OmegaBatchApp:
 
         self._last_completion_dlg = dlg
 
+    def show_printer_reconnect_modal(self, mode: str = "mid_batch", context_info: str = "", on_reconnected=None, on_abort=None):
+        """
+        Modal blocking dengan animasi loading indeterminate yang tampil selama Printer Omega MX terputus (ver8.2).
+        Mencegah operator menekan tombol lain di belakang layar, otomatis polling STATUS printer di background,
+        dan mengeksekusi on_reconnected (auto-resync / auto-start) begitu printer kembali online.
+        """
+        if getattr(self, '_printer_reconnect_active', False):
+            existing = getattr(self, '_printer_reconnect_modal', None)
+            if existing and existing.winfo_exists():
+                try:
+                    existing.lift()
+                except Exception:
+                    pass
+                return existing
+
+        self._printer_reconnect_active = True
+        stop_ev = threading.Event()
+        start_ts = time.time()
+        state = {"attempt": 0, "done": False}
+
+        try:
+            ip = self.ip_addr.get().strip()
+            port = int(self.ip_port.get().strip())
+        except Exception:
+            ip = "192.168.100.10"
+            port = 6008
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title(tr("dlg_printer_wait_title"))
+        dlg.geometry("540x295")
+        dlg.resizable(False, False)
+        dlg.configure(bg="#ffffff")
+        dlg.transient(self.root)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+        # Blokir tombol [X] agar operator tidak menutup paksa tanpa pemulihan / otorisasi Force Stop
+        dlg.protocol("WM_DELETE_WINDOW", lambda: None)
+
+        try:
+            dlg.update_idletasks()
+            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 270
+            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 148
+            dlg.geometry(f"+{x}+{y}")
+        except Exception:
+            pass
+
+        # Header industrial gelap + aksen oranye
+        f_hdr = tk.Frame(dlg, bg="#0f172a", padx=18, pady=12)
+        f_hdr.pack(fill=tk.X)
+        tk.Label(
+            f_hdr, text=tr("dlg_printer_wait_title"),
+            font=("Segoe UI", 11, "bold"), fg="#ffffff", bg="#0f172a"
+        ).pack(anchor="w")
+        tk.Label(
+            f_hdr, text=tr("dlg_printer_wait_sub"),
+            font=("Segoe UI", 8), fg="#cbd5e1", bg="#0f172a"
+        ).pack(anchor="w", pady=(2, 0))
+        tk.Frame(dlg, bg="#ea580c", height=3).pack(fill=tk.X)
+
+        # Body
+        f_body = tk.Frame(dlg, bg="#ffffff", padx=18, pady=14)
+        f_body.pack(fill=tk.BOTH, expand=True)
+
+        target_txt = f"Target Printer: {ip}:{port}"
+        if context_info:
+            target_txt += f"   |   {context_info}"
+        tk.Label(
+            f_body, text=target_txt,
+            font=("Consolas", 8, "bold"), fg="#1e293b", bg="#f8fafc",
+            highlightthickness=1, highlightbackground="#cbd5e1",
+            padx=10, pady=5, anchor="w"
+        ).pack(fill=tk.X, pady=(0, 12))
+
+        pb = ttk.Progressbar(f_body, mode="indeterminate", length=490)
+        pb.pack(fill=tk.X, pady=(0, 10))
+        pb.start(12)
+
+        lbl_status = tk.Label(
+            f_body,
+            text="Percobaan #1 | Durasi tunggu: 0 dtk — Menghubungi Printer Omega MX...",
+            font=("Segoe UI", 9, "bold"), fg="#9a3412", bg="#fff7ed",
+            highlightthickness=1, highlightbackground="#fdba74",
+            padx=10, pady=7, anchor="w", justify="left", wraplength=480
+        )
+        lbl_status.pack(fill=tk.X, pady=(0, 10))
+
+        tk.Label(
+            f_body, text=tr("dlg_printer_wait_tip"),
+            font=("Segoe UI", 8, "italic"), fg="#64748b", bg="#ffffff",
+            anchor="w", justify="left", wraplength=500
+        ).pack(fill=tk.X)
+
+        # Footer (hanya tombol darurat Force Stop berotorisasi Admin)
+        f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=10, highlightthickness=1, highlightbackground="#e2e8f0")
+        f_btns.pack(fill=tk.X, side=tk.BOTTOM)
+
+        def _close_modal():
+            state["done"] = True
+            stop_ev.set()
+            try:
+                pb.stop()
+            except Exception:
+                pass
+            try:
+                if dlg.winfo_exists():
+                    dlg.grab_release()
+                    dlg.destroy()
+            except Exception:
+                pass
+            self._printer_reconnect_active = False
+            self._printer_reconnect_modal = None
+
+        def _do_abort():
+            if state["done"]:
+                return
+            if not self.require_admin_authorization("Hentikan Batch Saat Printer Terputus (Force Stop)", parent=dlg):
+                return
+            _close_modal()
+            if on_abort:
+                try:
+                    on_abort()
+                except Exception as e_ab:
+                    self.log_msg(f"[RECONNECT ABORT ERROR] {e_ab}")
+
+        btn_abort = tk.Button(
+            f_btns,
+            text=tr("btn_abort_batch_disconnect"),
+            font=("Segoe UI", 8, "bold"),
+            bg="#dc2626", fg="#ffffff",
+            activebackground="#b91c1c", activeforeground="#ffffff",
+            relief="flat", bd=0, padx=14, pady=5, cursor="hand2",
+            command=_do_abort
+        )
+        btn_abort.pack(side=tk.RIGHT)
+
+        def _tick_timer():
+            if state["done"] or not dlg.winfo_exists():
+                return
+            elapsed = int(time.time() - start_ts)
+            att = max(1, state["attempt"])
+            if not getattr(dlg, "_is_syncing_stage", False):
+                lbl_status.config(
+                    text=f"Percobaan #{att} | Durasi tunggu: {elapsed} dtk — Menghubungkan ulang ke Printer ({ip}:{port})..."
+                )
+            try:
+                dlg.after(1000, _tick_timer)
+            except Exception:
+                pass
+
+        dlg.after(1000, _tick_timer)
+
+        is_sim_initial = self.check_is_simulation()
+        poll_interval = float(getattr(self, '_reconnect_poll_interval', 2.5))
+
+        def _poll_reconnect_worker():
+            while not stop_ev.is_set():
+                state["attempt"] += 1
+                is_online = False
+                if is_sim_initial:
+                    is_online = True
+                else:
+                    try:
+                        is_online, _ = self.printer.check_status(ip, port)
+                    except Exception:
+                        is_online = False
+
+                if stop_ev.is_set():
+                    return
+
+                if is_online:
+                    self.printer_connected = True
+                    self.log_msg(f"[AUTO-RECONNECT PRINTER] Printer Omega MX ({ip}:{port}) kembali terhubung setelah percobaan #{state['attempt']}.")
+                    self.schedule_gui_callback(self.update_hardware_indicators)
+
+                    def _show_syncing():
+                        if dlg.winfo_exists():
+                            dlg._is_syncing_stage = True
+                            btn_abort.config(state="disabled")
+                            lbl_status.config(
+                                text="Printer terhubung! Menyinkronkan buffer & status printer...",
+                                fg="#15803d", bg="#f0fdf4", highlightbackground="#86efac"
+                            )
+
+                    self.schedule_gui_callback(_show_syncing)
+
+                    if on_reconnected:
+                        try:
+                            on_reconnected()
+                        except Exception as e_rec:
+                            self.log_msg(f"[AUTO-RECONNECT CALLBACK ERROR] {e_rec}")
+
+                    self.schedule_gui_callback(_close_modal)
+                    return
+
+                stop_ev.wait(poll_interval)
+
+        dlg.pb = pb
+        dlg.lbl_status = lbl_status
+        dlg.btn_abort = btn_abort
+        dlg.stop_event = stop_ev
+        dlg._is_syncing_stage = False
+        self._printer_reconnect_modal = dlg
+
+        threading.Thread(target=_poll_reconnect_worker, daemon=True).start()
+        return dlg
+
     def check_interrupted_session_on_startup(self):
-        """Memeriksa dan mengeksekusi Auto-Stop untuk sesi yang terhenti akibat mati listrik/crash pada startup sebelumnya (ver6.0)"""
+        """
+        Memeriksa sesi produksi yang terhenti mendadak (mati listrik / crash) saat startup (ver8.2).
+        Menampilkan popup pilihan interaktif: Lanjutkan Batch (Resume Checkpoint) vs Tutup & Jadikan UNUSED (Auto-Stop).
+        """
         try:
             if not hasattr(self, 'data_manager') or not hasattr(self.data_manager, 'get_active_batch_session'):
                 return
             session = self.data_manager.get_active_batch_session()
             if not session:
                 return
-            self.log_msg(f"-> [AUTO-STOP RECOVERY] Terdeteksi sesi produksi terhenti mendadak (PO: {session.get('po')}, Batch: {session.get('batch')}). Mengeksekusi Auto-Stop...")
-            res = self.data_manager.recover_interrupted_session(session)
-            if res.get("success"):
-                self.log_msg(f"-> [AUTO-STOP RECOVERY] Sesi berhasil ditutup otomatis. PASS: {res.get('total_pass', res.get('total_ok'))}, FAILED: {res.get('total_failed', res.get('total_fail', res.get('total_ng')))}, UNUSED: {res.get('total_unused')}. Laporan tersimpan di: {res.get('report_path')}")
-                if hasattr(self, 'load_history_table'):
-                    self.load_history_table()
-                if hasattr(self, 'refresh_upload_table'):
-                    self.refresh_upload_table(refresh_combos=True)
-                if hasattr(self, 'populate_po_batch_selectors'):
-                    self.populate_po_batch_selectors()
-                
-                # Tampilkan popup dialog ke operator
-                self.show_recovery_interrupted_dialog(res)
-            else:
-                self.log_msg(f"-> [AUTO-STOP RECOVERY ERROR] Gagal menutup sesi terhenti: {res.get('message')}")
+            self.log_msg(
+                f"-> [CHECKPOINT RECOVERY] Terdeteksi sesi produksi terhenti mendadak "
+                f"(PO: {session.get('po')}, Batch: {session.get('batch')}, "
+                f"Selesai: {len(session.get('judged_records', []))}/{session.get('total_target', 0)})."
+            )
+            self.show_checkpoint_choice_dialog(session)
         except Exception as e:
-            self.log_msg(f"[RECOVERY ERROR] Gagal memulihkan sesi terhenti: {e}")
+            self.log_msg(f"[RECOVERY ERROR] Gagal memeriksa sesi terhenti: {e}")
+
+    def execute_interrupted_auto_stop(self, session: dict):
+        """Mengeksekusi Auto-Stop untuk sesi terhenti (menutup laporan INTERRUPTED, hapus dari master_queue, sync API jika ada)."""
+        res = self.data_manager.recover_interrupted_session(session)
+        if res.get("success"):
+            self.log_msg(
+                f"-> [AUTO-STOP RECOVERY] Sesi berhasil ditutup otomatis. "
+                f"PASS: {res.get('total_pass', res.get('total_ok'))}, "
+                f"FAILED: {res.get('total_failed', res.get('total_fail', res.get('total_ng')))}, "
+                f"UNUSED: {res.get('total_unused')}. Laporan tersimpan di: {res.get('report_path')}"
+            )
+            if hasattr(self, 'load_history_table'):
+                self.load_history_table()
+            if hasattr(self, 'refresh_upload_table'):
+                self.refresh_upload_table(refresh_combos=True)
+            if hasattr(self, 'populate_po_batch_selectors'):
+                self.populate_po_batch_selectors()
+            self.show_recovery_interrupted_dialog(res)
+        else:
+            self.log_msg(f"-> [AUTO-STOP RECOVERY ERROR] Gagal menutup sesi terhenti: {res.get('message')}")
+        return res
+
+    def show_checkpoint_choice_dialog(self, session: dict):
+        """
+        Popup interaktif saat startup mendeteksi sesi terhenti akibat mati listrik/crash (ver8.2):
+        - Pilihan 1 (Utama): Lanjutkan Batch (Resume Checkpoint) tanpa upload ulang data.
+        - Pilihan 2 (Cadangan): Tutup & Jadikan UNUSED (Auto-Stop) dengan otorisasi Admin.
+        """
+        po = str(session.get("po", "-") or "-").strip()
+        batch = str(session.get("batch", "-") or "-").strip()
+        total = int(session.get("total_target", 0) or 0)
+        judged_records = list(session.get("judged_records", []) or [])
+        raw_coupons = list(session.get("raw_coupons", []) or [])
+        is_petani_api = bool(session.get("is_petani_api", False))
+
+        done_cnt = len(judged_records)
+        pass_cnt = sum(1 for r in judged_records if str(r.get("Status", "")).upper() in ("PASS", "OK"))
+        fail_cnt = sum(1 for r in judged_records if str(r.get("Status", "")).upper() in ("FAILED", "FAIL", "NG", "REMOVED"))
+        rem_cnt = max(0, total - done_cnt)
+
+        next_qr = "-"
+        next_sku = "-"
+        if raw_coupons and done_cnt < len(raw_coupons):
+            nxt = raw_coupons[done_cnt]
+            next_qr = str(nxt.get("qr", nxt.get("Coupon", nxt.get("coupon", "-"))) or "-")
+            next_sku = str(nxt.get("sku", nxt.get("SKU", "-")) or "-")
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title(tr("dlg_checkpoint_title"))
+        dlg.geometry("590x410")
+        dlg.resizable(False, False)
+        dlg.configure(bg="#ffffff")
+        dlg.transient(self.root)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+        dlg.protocol("WM_DELETE_WINDOW", lambda: None)
+
+        try:
+            dlg.update_idletasks()
+            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 295
+            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 205
+            dlg.geometry(f"+{x}+{y}")
+        except Exception:
+            pass
+
+        # Header
+        f_hdr = tk.Frame(dlg, bg="#0f172a", padx=18, pady=12)
+        f_hdr.pack(fill=tk.X)
+        tk.Label(
+            f_hdr, text=tr("dlg_checkpoint_title"),
+            font=("Segoe UI", 11, "bold"), fg="#ffffff", bg="#0f172a"
+        ).pack(anchor="w")
+        sub_meta = f"PO: {po}   |   Batch: {batch}   |   Target: {total} Box"
+        if is_petani_api:
+            sub_meta += "   |   API Petani App"
+        tk.Label(
+            f_hdr, text=sub_meta,
+            font=("Segoe UI", 8), fg="#94a3b8", bg="#0f172a"
+        ).pack(anchor="w", pady=(2, 0))
+        tk.Frame(dlg, bg="#16a34a", height=3).pack(fill=tk.X)
+
+        # Body
+        f_body = tk.Frame(dlg, bg="#ffffff", padx=18, pady=12)
+        f_body.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(
+            f_body, text=tr("dlg_checkpoint_desc"),
+            font=("Segoe UI", 9), fg="#334155", bg="#ffffff",
+            justify="left", anchor="w", wraplength=545
+        ).pack(fill=tk.X, pady=(0, 10))
+
+        # 3 KPI Cards: PASS, FAILED, SISA
+        f_cards = tk.Frame(f_body, bg="#ffffff")
+        f_cards.pack(fill=tk.X, pady=(0, 10))
+
+        c_ok = tk.Frame(f_cards, bg="#f0fdf4", padx=10, pady=8, highlightthickness=1, highlightbackground="#bbf7d0")
+        c_ok.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 6))
+        tk.Label(c_ok, text="SELESAI PASS", font=("Segoe UI", 8, "bold"), fg="#166534", bg="#f0fdf4").pack()
+        tk.Label(c_ok, text=str(pass_cnt), font=("Segoe UI", 18, "bold"), fg="#16a34a", bg="#f0fdf4").pack()
+
+        c_ng = tk.Frame(f_cards, bg="#fef2f2", padx=10, pady=8, highlightthickness=1, highlightbackground="#fecaca")
+        c_ng.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=3)
+        tk.Label(c_ng, text="SELESAI FAILED", font=("Segoe UI", 8, "bold"), fg="#991b1b", bg="#fef2f2").pack()
+        tk.Label(c_ng, text=str(fail_cnt), font=("Segoe UI", 18, "bold"), fg="#dc2626", bg="#fef2f2").pack()
+
+        c_rem = tk.Frame(f_cards, bg="#eff6ff", padx=10, pady=8, highlightthickness=1, highlightbackground="#bfdbfe")
+        c_rem.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(6, 0))
+        tk.Label(c_rem, text="SISA BELUM CETAK", font=("Segoe UI", 8, "bold"), fg="#1e40af", bg="#eff6ff").pack()
+        tk.Label(c_rem, text=str(rem_cnt), font=("Segoe UI", 18, "bold"), fg="#2563eb", bg="#eff6ff").pack()
+
+        # Info Kupon Berikutnya + SOP Fisik
+        f_next = tk.Frame(f_body, bg="#fffbeb", padx=12, pady=8, highlightthickness=1, highlightbackground="#fde68a")
+        f_next.pack(fill=tk.X, pady=(0, 6))
+        tk.Label(
+            f_next,
+            text=f"Kupon Berikutnya: Urut #{done_cnt + 1}/{total}  |  QR: {next_qr}  |  SKU: {next_sku}",
+            font=("Segoe UI", 8, "bold"), fg="#92400e", bg="#fffbeb", anchor="w"
+        ).pack(fill=tk.X)
+        tk.Label(
+            f_next,
+            text="SOP Fisik: Keluarkan kardus yang masih berada di antara Head Printer & Scanner (jika sudah terlanjur tercetak) sebelum melanjutkan.",
+            font=("Segoe UI", 8), fg="#78350f", bg="#fffbeb", anchor="w", justify="left", wraplength=520
+        ).pack(fill=tk.X, pady=(2, 0))
+
+        # Footer Buttons
+        f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=12, highlightthickness=1, highlightbackground="#e2e8f0")
+        f_btns.pack(fill=tk.X, side=tk.BOTTOM)
+
+        def _do_autostop():
+            if not self.require_admin_authorization("Tutup Sesi Terhenti & Jadikan UNUSED (Auto-Stop)", parent=dlg):
+                return
+            try:
+                dlg.grab_release()
+                dlg.destroy()
+            except Exception:
+                pass
+            self.execute_interrupted_auto_stop(session)
+
+        def _do_resume():
+            try:
+                dlg.grab_release()
+                dlg.destroy()
+            except Exception:
+                pass
+            self.resume_batch_from_checkpoint(session)
+
+        btn_autostop = tk.Button(
+            f_btns,
+            text=tr("btn_autostop_checkpoint"),
+            font=("Segoe UI", 8, "bold"),
+            bg="#dc2626", fg="#ffffff",
+            activebackground="#b91c1c", activeforeground="#ffffff",
+            relief="flat", bd=0, padx=12, pady=6, cursor="hand2",
+            command=_do_autostop
+        )
+        btn_autostop.pack(side=tk.LEFT)
+
+        btn_resume = tk.Button(
+            f_btns,
+            text=tr("btn_resume_checkpoint"),
+            font=("Segoe UI", 9, "bold"),
+            bg="#16a34a", fg="#ffffff",
+            activebackground="#15803d", activeforeground="#ffffff",
+            relief="flat", bd=0, padx=16, pady=6, cursor="hand2",
+            command=_do_resume
+        )
+        btn_resume.pack(side=tk.RIGHT)
+        if rem_cnt <= 0:
+            btn_resume.config(state="disabled")
+
+        dlg.btn_resume = btn_resume
+        dlg.btn_autostop = btn_autostop
+        self._last_checkpoint_choice_dlg = dlg
+
+    def resume_batch_from_checkpoint(self, session: dict):
+        """
+        Memulihkan tampilan Tab Cetak QR secara utuh (riwayat judgement sebelumnya, progress gauge,
+        TOTAL PASS/FAILED, antrean kupon sisa, flag API Petani App) dari active_batch_session.json (ver8.2).
+        Jika printer masih terputus, langsung memunculkan modal blocking animasi loading hingga printer terhubung.
+        """
+        po_raw = str(session.get("po", "-") or "-").strip()
+        po_clean = "" if po_raw in ("-", "", "nan", "None") else po_raw
+        batch = str(session.get("batch", "-") or "-").strip()
+        source_fn = str(session.get("source_filename", "") or "").strip()
+        total_target = int(session.get("total_target", 0) or 0)
+        start_time = session.get("start_time") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        judged_records = list(session.get("judged_records", []) or [])
+        raw_coupons = list(session.get("raw_coupons", []) or [])
+        is_petani_api = bool(session.get("is_petani_api", False))
+
+        if not raw_coupons:
+            self.log_msg("[CHECKPOINT WARNING] Data raw_coupons kosong di checkpoint. Dialihkan ke Auto-Stop.")
+            return self.execute_interrupted_auto_stop(session)
+
+        resumed_idx = len(judged_records)
+        if resumed_idx >= len(raw_coupons):
+            return self.execute_interrupted_auto_stop(session)
+
+        total_eff = max(total_target, len(raw_coupons))
+
+        # 1. Pulihkan metadata & data master batch di memori kerja Tab Cetak QR
+        self.selected_po = po_clean
+        self.selected_batch = batch
+        self.current_filename = source_fn if source_fn else (f"PO_{po_clean}_Batch_{batch}.xlsx" if po_clean else f"Batch_{batch}.xlsx")
+        self.current_work_order_id = f"PO_{po_clean}_Batch_{batch}" if po_clean else f"Batch_{batch}"
+        self.batch_start_time = start_time
+        self.current_batch_is_petani_api = is_petani_api
+        self.total_load_data = total_eff
+        self.total_valid_print_data = total_eff
+        self.expected_total_judgments = total_eff
+
+        norm_master_rows = []
+        for idx, c in enumerate(raw_coupons, start=1):
+            c_po = str(c.get("po", c.get("PO", po_clean)) or "").strip()
+            if c_po in ("-", "nan", "None"):
+                c_po = ""
+            c_rem = str(c.get("remark", c.get("Remark", "")) or "").strip()
+            if c_rem in ("-", "nan", "None"):
+                c_rem = ""
+            norm_master_rows.append({
+                "SKU": str(c.get("sku", c.get("SKU", "-")) or "-").strip(),
+                "Coupon": str(c.get("qr", c.get("Coupon", c.get("coupon", "-"))) or "-").strip(),
+                "Material": str(c.get("mat", c.get("Material", "-")) or "-").strip(),
+                "PO": c_po,
+                "Batch": str(c.get("batch", c.get("Batch", batch)) or batch).strip(),
+                "Remark": c_rem,
+                "Tanggal_Generate": str(c.get("tanggal_generate", c.get("Tanggal_Generate", "")) or "").strip(),
+                "Source_File": f"API_PETANI:{batch}" if is_petani_api else self.current_filename,
+                "Status": "READY",
+            })
+
+        self.raw_master_batch_data = norm_master_rows
+        self.active_batch_items = list(norm_master_rows)
+        import pandas as pd
+        self.df = pd.DataFrame(norm_master_rows)
+
+        # 2. Pulihkan table_items_data & batch_item_keys untuk seluruh kupon (#1..#Total)
+        self.table_items_data.clear()
+        self.batch_item_keys = []
+        for idx, row in enumerate(norm_master_rows):
+            iid = f"batch_{idx + 1}"
+            self.batch_item_keys.append(iid)
+            if idx < resumed_idx:
+                jrec = judged_records[idx]
+                jst = str(jrec.get("Status", "PASS")).strip().upper()
+                is_pass = jst in ("PASS", "OK")
+                st_key = "st_qc_ok" if is_pass else "st_qc_ng"
+                r1_v = str(jrec.get("Scanner 1", "") or "")
+                r2_v = str(jrec.get("Scanner 2", "") or "")
+            else:
+                st_key = "status_waiting"
+                r1_v = ""
+                r2_v = ""
+            self.table_items_data[iid] = {
+                'no': idx + 1,
+                'sku': row["SKU"],
+                'qr': row["Coupon"],
+                'mat': row["Material"],
+                'po': row["PO"],
+                'batch': row["Batch"],
+                'remark': row["Remark"],
+                'tanggal_generate': row["Tanggal_Generate"],
+                'status': tr(st_key),
+                'status_key': st_key,
+                'status_args': {},
+                'r1': r1_v,
+                'r2': r2_v,
+            }
+
+        # 3. Pulihkan riwayat judgement sebelumnya & tampilkan di tabel TERAKHIR (PRODUK SELESAI)
+        self.history_records = list(judged_records)
+        self.count_ok = sum(1 for r in judged_records if str(r.get("Status", "")).upper() in ("PASS", "OK"))
+        self.count_ng = sum(1 for r in judged_records if str(r.get("Status", "")).upper() in ("FAILED", "FAIL", "NG", "REMOVED"))
+        self.current_judgments = resumed_idx
+        self.stat_ok.set(str(self.count_ok))
+        self.stat_ng.set(str(self.count_ng))
+        self.stat_total.set(str(total_eff))
+        self.waiting_queue.clear()
+        self.ng_list.clear()
+        self.preloaded_coupon_qr = None
+        self.consecutive_ng_count = 0
+        self.consecutive_ng_has_mismatch = False
+        self.cascade_warning_active = False
+        self.is_resyncing_printer = False
+        self.printer_cstatus_offset = resumed_idx
+        self._resumed_start_index = resumed_idx
+        self._spool_idx = 0
+        self.batch_completed = False
+        self._completion_handling_active = False
+        self._live_print_items = []
+        self._live_appended_pos = set()
+
+        self.apply_table_filter()
+        if hasattr(self, 'draw_progress_gauge'):
+            self.draw_progress_gauge(self.current_judgments, total_eff, 0)
+
+        # 4. Perbarui Card SEDANG DIPROSES ke kupon berikutnya (#resumed_idx + 1) & chip info batch
+        next_row = norm_master_rows[resumed_idx]
+        self._active_batch_sku = next_row["SKU"]
+        self._active_batch_mat = next_row["Material"]
+        self.update_active_coupon_display(
+            coupon=next_row["Coupon"],
+            order=resumed_idx + 1,
+            total=total_eff,
+            batch=batch,
+            sku=next_row["SKU"],
+            material=next_row["Material"],
+            status=tr("status_waiting"),
+            r1="-",
+            r2="-"
+        )
+        po_disp_chip = po_clean if po_clean else "-"
+        chip_txt = f"SKU: {self._active_batch_sku} | Mat: {self._active_batch_mat} | PO: {po_disp_chip} | Batch: {batch} | Total: {total_eff} Box"
+        if hasattr(self, 'lbl_batch_info_chip'):
+            self.lbl_batch_info_chip.config(text=self._format_chip_text(chip_txt, max_len=55))
+        if hasattr(self, 'cb_active_po'):
+            try:
+                self.cb_active_po.set(po_disp_chip)
+            except Exception:
+                pass
+        if hasattr(self, 'cb_active_batch'):
+            try:
+                self.cb_active_batch.set(batch)
+            except Exception:
+                pass
+
+        self.batch_initialized = True
+        self._apply_batch_selector_lock()
+        if hasattr(self, 'switch_nav'):
+            self.switch_nav("main")
+
+        self.log_msg(
+            f"[CHECKPOINT RESUME] Batch {batch} dipulihkan ({resumed_idx}/{total_eff} selesai: "
+            f"PASS={self.count_ok}, FAILED={self.count_ng}). Sisa {total_eff - resumed_idx} kupon mulai dari #{resumed_idx + 1} ({next_row['Coupon']})."
+        )
+
+        # 5. Inisiasi printer mulai dari kupon berikutnya (tampilkan modal blocking animasi jika printer belum online)
+        def _finish_resume_init():
+            if hasattr(self, 'btn_batch_print'):
+                self.btn_batch_print.config(state="normal")
+            self.start_warmup_lock(10)
+
+        if self.check_is_simulation() or getattr(self, 'printer_connected', False):
+            if hasattr(self, 'btn_batch_print'):
+                self.btn_batch_print.config(state="normal")
+            threading.Thread(target=lambda: self.auto_start_printer(start_index=resumed_idx), daemon=True).start()
+            self.start_warmup_lock(10)
+        else:
+            if hasattr(self, 'btn_batch_print'):
+                self.btn_batch_print.config(state="disabled")
+
+            def _on_resume_printer_ready():
+                self.auto_start_printer(start_index=resumed_idx)
+                self.schedule_gui_callback(_finish_resume_init)
+
+            def _on_resume_printer_abort():
+                self.reset_print_screen()
+                self.execute_interrupted_auto_stop(session)
+
+            self.show_printer_reconnect_modal(
+                mode="checkpoint_resume",
+                context_info=f"Resume Batch {batch} mulai #{resumed_idx + 1} ({next_row['Coupon']})",
+                on_reconnected=_on_resume_printer_ready,
+                on_abort=_on_resume_printer_abort
+            )
 
     def show_recovery_interrupted_dialog(self, res: dict):
         """Menampilkan popup dialog resmi bahwa sesi produksi sebelumnya yang terhenti mendadak telah berhasil di-Auto-Stop (ver8.0)"""
@@ -8589,6 +9188,7 @@ class OmegaBatchApp:
         self.selected_po = ""
         self.selected_batch = ""
         self.current_batch_is_petani_api = False
+        self._resumed_start_index = 0
         self.total_load_data = 0
         self.total_valid_print_data = 0
         self.expected_total_judgments = 0

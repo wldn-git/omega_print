@@ -174,8 +174,12 @@ class TestVer6AutoStopRecovery(unittest.TestCase):
                 "Time Stamp": "2026-11-23 23:05:00", "Cycle": 1
             })
 
-            with patch.object(app, 'show_recovery_interrupted_dialog') as mock_dlg:
+            with patch.object(app, 'show_recovery_interrupted_dialog') as mock_dlg, \
+                 patch.object(app, 'require_admin_authorization', return_value=True):
                 app.check_interrupted_session_on_startup()
+                choice_dlg = getattr(app, '_last_checkpoint_choice_dlg', None)
+                self.assertIsNotNone(choice_dlg)
+                choice_dlg.btn_autostop.invoke()
                 mock_dlg.assert_called_once()
                 args, _ = mock_dlg.call_args
                 res = args[0]

@@ -1698,8 +1698,8 @@ class DataManager:
     # SESSION JOURNALING & CRASH RECOVERY (ver6.0)
     # ==========================================
 
-    def start_batch_session(self, po: str, batch: str, source_filename: str, total_target: int, raw_coupons: list = None, start_time: str = None, is_petani_api: bool = False) -> bool:
-        """Membuat jurnal sesi produksi aktif di disk saat batch mulai berjalan (ver6.0 Write-Ahead Journaling)"""
+    def start_batch_session(self, po: str, batch: str, source_filename: str, total_target: int, raw_coupons: list = None, start_time: str = None, is_petani_api: bool = False, existing_judged_records: list = None) -> bool:
+        """Membuat jurnal sesi produksi aktif di disk saat batch mulai berjalan / dilanjutkan dari checkpoint (ver8.2)"""
         try:
             start_ts = start_time if start_time else datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             session_data = {
@@ -1712,8 +1712,8 @@ class DataManager:
                 "total_target": int(total_target),
                 "start_time": start_ts,
                 "raw_coupons": raw_coupons or [],
-                "judged_records": [],
-                "last_updated": start_ts
+                "judged_records": list(existing_judged_records) if existing_judged_records else [],
+                "last_updated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             }
             self._save_session_atomic(session_data)
             return True
@@ -1875,12 +1875,23 @@ class DataManager:
             total_unused=total_unused
         )
 
-        # Tandai sisa di master_queue.csv menjadi UNUSED (mendukung PO kosong/null)
+        # Hapus batch yang sudah ditutup dari master_queue.csv agar konsisten dengan Force Stop / Selesai Normal (ver8.2 fix)
         if batch and batch != "-":
             try:
-                self.mark_batch_unused(po, batch)
-            except Exception as e_mu:
-                print(f"[RECOVERY ERROR] Gagal mark_batch_unused di master_queue: {e_mu}")
+                po_clean_del = "" if po in ("-", "", "nan", "None") else po
+                self.clear_master_items(po=(po_clean_del if po_clean_del else "-"), batch=batch)
+                # Bersihkan juga PO tambahan dari Live Append bila ada pada raw_coupons
+                extra_pos = set()
+                for c_item in (raw_coupons or []):
+                    c_po = str(c_item.get("po", c_item.get("PO", "")) or "").strip()
+                    if c_po in ("-", "nan", "None"):
+                        c_po = ""
+                    if c_po != po_clean_del:
+                        extra_pos.add(c_po)
+                for e_po in extra_pos:
+                    self.clear_master_items(po=(e_po if e_po else "-"), batch=batch)
+            except Exception as e_del:
+                print(f"[RECOVERY ERROR] Gagal clear_master_items di master_queue: {e_del}")
 
         # Hapus sesi aktif
         self.clear_batch_session()

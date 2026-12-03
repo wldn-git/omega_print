@@ -119,6 +119,14 @@ TRANSLATIONS = {
         "lbl_petani_key": "X-Printer-Key:",
         "lbl_petani_secret": "X-Printer-Secret:",
         "btn_test_petani_api": "Uji Koneksi API Petani App",
+        "dlg_printer_wait_title": "Menunggu Koneksi Printer Omega MX",
+        "dlg_printer_wait_sub": "Koneksi ke printer terputus. Sistem sedang mencoba menghubungkan ulang secara otomatis...",
+        "dlg_printer_wait_tip": "Jika kabel LAN terlepas atau terjadi mati listrik, silakan restart printer dan tunggu sekitar 1 menit hingga terhubung otomatis.",
+        "btn_abort_batch_disconnect": "Hentikan Batch (Force Stop)",
+        "dlg_checkpoint_title": "Checkpoint Produksi Terdeteksi (Sesi Terhenti)",
+        "dlg_checkpoint_desc": "Ditemukan sesi batch produksi sebelumnya yang terhenti mendadak (mati listrik / aplikasi tertutup). Anda dapat langsung melanjutkan dari titik terakhir tanpa upload ulang, atau menutup batch ini (sisa jadi UNUSED).",
+        "btn_resume_checkpoint": "Lanjutkan Batch (Resume Checkpoint)",
+        "btn_autostop_checkpoint": "Tutup Batch & Jadikan UNUSED (Auto-Stop)",
 
         # --- Tab 1: Operasi Cetak (Main / Cetak QR) ---
         "lbl_select_batch_po": "PILIH BATCH & PO PRODUKSI",
@@ -620,6 +628,14 @@ TRANSLATIONS = {
         "lbl_petani_key": "X-Printer-Key:",
         "lbl_petani_secret": "X-Printer-Secret:",
         "btn_test_petani_api": "Test Petani App API",
+        "dlg_printer_wait_title": "Waiting for Omega MX Printer Connection",
+        "dlg_printer_wait_sub": "Printer connection lost. Automatically attempting to reconnect...",
+        "dlg_printer_wait_tip": "If LAN cable was unplugged or power outage occurred, restart the printer and wait ~1 minute for automatic reconnection.",
+        "btn_abort_batch_disconnect": "Abort Batch (Force Stop)",
+        "dlg_checkpoint_title": "Production Checkpoint Detected (Interrupted Session)",
+        "dlg_checkpoint_desc": "A previously interrupted production session was detected (power outage / unexpected exit). You can resume directly from the last checkpoint without re-uploading, or close this batch (remaining marked UNUSED).",
+        "btn_resume_checkpoint": "Resume Batch (Checkpoint)",
+        "btn_autostop_checkpoint": "Close Batch & Mark UNUSED (Auto-Stop)",
 
         # --- Tab 1: Operasi Cetak (Main / Print QR) ---
         "lbl_select_batch_po": "SELECT PRODUCTION BATCH & PO",
