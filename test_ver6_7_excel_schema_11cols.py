@@ -154,7 +154,7 @@ class TestExcelSchemaUploadAndExport(unittest.TestCase):
         df_sum = pd.read_excel(report_path, skiprows=4, nrows=1)
         self.assertEqual(int(df_sum["Batch"].iloc[0]), 12344321)
         self.assertEqual(int(df_sum["Total PASS"].iloc[0]), 1)
-        self.assertEqual(int(df_sum["Total FAIL"].iloc[0]), 1)
+        self.assertEqual(int(df_sum["Total FAILED"].iloc[0]), 1)
         self.assertEqual(int(df_sum["Total Unused"].iloc[0]), 1)
 
         # 2. Cek DATA PRODUKSI 11 kolom di baris 8+ via openpyxl (verifikasi tipe data cell sebenarnya)
@@ -173,9 +173,9 @@ class TestExcelSchemaUploadAndExport(unittest.TestCase):
         self.assertEqual(ws.cell(row=10, column=8).value, "26-11-2026")
         self.assertEqual(ws.cell(row=10, column=9).value, "PASS")
 
-        # Row 11: FAIL -> Remark terisi
+        # Row 11: FAILED -> Remark terisi
         self.assertEqual(ws.cell(row=11, column=7).value, "Sample Note")
-        self.assertEqual(ws.cell(row=11, column=9).value, "FAIL")
+        self.assertEqual(ws.cell(row=11, column=9).value, "FAILED")
 
         # Row 12: UNUSED -> Tanggal Packing HARUS kosong!
         self.assertIsNone(ws.cell(row=12, column=6).value)

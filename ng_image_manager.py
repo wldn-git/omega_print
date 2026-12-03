@@ -399,7 +399,7 @@ class NGImageManager:
         except Exception:
             return None
 
-    def get_placeholder_pil(self, target_width=250, target_height=140, text="No FAIL capture yet"):
+    def get_placeholder_pil(self, target_width=250, target_height=140, text="No FAILED capture yet"):
         """
         Membuat PIL Image placeholder kosong yang rapi saat belum ada insiden NG.
         """

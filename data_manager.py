@@ -126,10 +126,10 @@ class DataManager:
             print(f"Error cleanup logs: {e}")
 
     def _normalize_history_summary_df(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Normalisasi & migrasi kolom history_summary_log (Total_OK/Total_NG -> Total_PASS/Total_FAIL)"""
+        """Normalisasi & migrasi kolom history_summary_log (Total_OK/Total_NG/Total_FAIL -> Total_PASS/Total_FAILED)"""
         standard_cols = [
             "Waktu_Mulai", "Waktu_Selesai", "Durasi", "Source", "PO", "Batch",
-            "Total_Data", "Total_Print", "Total_PASS", "Total_FAIL", "Total_Unused", "Report_File"
+            "Total_Data", "Total_Print", "Total_PASS", "Total_FAILED", "Total_Unused", "Report_File"
         ]
         if df is None or df.empty:
             return pd.DataFrame(columns=standard_cols)
@@ -138,19 +138,20 @@ class DataManager:
         tot_p = pd.to_numeric(df.get("Total_Print", 0), errors="coerce").fillna(0)
         tot_d = pd.to_numeric(df.get("Total_Data", 0), errors="coerce").fillna(0)
 
-        # Migrasi Total_NG -> Total_FAIL
-        s_fail = pd.to_numeric(df["Total_FAIL"], errors="coerce") if "Total_FAIL" in df.columns else pd.Series([float("nan")] * len(df), index=df.index)
+        # Migrasi Total_NG / Total_FAIL -> Total_FAILED
+        s_fail = pd.to_numeric(df["Total_FAILED"], errors="coerce") if "Total_FAILED" in df.columns else pd.Series([float("nan")] * len(df), index=df.index)
+        if "Total_FAIL" in df.columns:
+            s_fail = s_fail.fillna(pd.to_numeric(df["Total_FAIL"], errors="coerce"))
         if "Total_NG" in df.columns:
-            s_ng = pd.to_numeric(df["Total_NG"], errors="coerce")
-            s_fail = s_fail.fillna(s_ng)
-        df["Total_FAIL"] = s_fail.fillna(0).astype(int)
+            s_fail = s_fail.fillna(pd.to_numeric(df["Total_NG"], errors="coerce"))
+        df["Total_FAILED"] = s_fail.fillna(0).astype(int)
 
         # Migrasi Total_OK -> Total_PASS
         s_pass = pd.to_numeric(df["Total_PASS"], errors="coerce") if "Total_PASS" in df.columns else pd.Series([float("nan")] * len(df), index=df.index)
         if "Total_OK" in df.columns:
             s_ok = pd.to_numeric(df["Total_OK"], errors="coerce")
             s_pass = s_pass.fillna(s_ok)
-        fallback_pass = (tot_p - df["Total_FAIL"]).apply(lambda v: max(0, int(v)))
+        fallback_pass = (tot_p - df["Total_FAILED"]).apply(lambda v: max(0, int(v)))
         df["Total_PASS"] = s_pass.fillna(fallback_pass).astype(int)
 
         # Pastikan Total_Unused, PO, Batch tersedia
@@ -166,7 +167,7 @@ class DataManager:
         if "Batch" not in df.columns:
             df["Batch"] = "-"
 
-        for legacy_col in ("Total_OK", "Total_NG", "NG_Level"):
+        for legacy_col in ("Total_OK", "Total_NG", "Total_FAIL", "NG_Level"):
             if legacy_col in df.columns:
                 df = df.drop(columns=[legacy_col])
 
@@ -185,7 +186,7 @@ class DataManager:
 
             standard_cols = [
                 "Waktu_Mulai", "Waktu_Selesai", "Durasi", "Source", "PO", "Batch",
-                "Total_Data", "Total_Print", "Total_PASS", "Total_FAIL", "Total_Unused", "Report_File"
+                "Total_Data", "Total_Print", "Total_PASS", "Total_FAILED", "Total_Unused", "Report_File"
             ]
 
             if df.empty:
@@ -560,8 +561,8 @@ class DataManager:
                     mq_st = str(mq_info.get("status", "")).strip().upper() if isinstance(mq_info, dict) else ""
                     if mq_st == "OK":
                         mq_st = "PASS"
-                    elif mq_st == "NG":
-                        mq_st = "FAIL"
+                    elif mq_st in ("NG", "FAIL"):
+                        mq_st = "FAILED"
                     extra = []
                     if isinstance(mq_info, dict):
                         if mq_info.get("batch") and mq_info["batch"] != "-":
@@ -597,8 +598,8 @@ class DataManager:
                         past_status = '-'
                     elif past_status == 'OK':
                         past_status = 'PASS'
-                    elif past_status == 'NG':
-                        past_status = 'FAIL'
+                    elif past_status in ('NG', 'FAIL'):
+                        past_status = 'FAILED'
 
                     status_str = f" [Status: {past_status}]" if past_status != '-' else ""
                     if ts_date:
@@ -666,6 +667,188 @@ class DataManager:
             "retention_days": retention_days,
         }
 
+    def ingest_petani_api_batch(self, api_response: dict, retention_days: int = None) -> dict:
+        """
+        Memasukkan daftar kupon hasil tarikan POST /api/printer/coupon (API Petani App)
+        ke master_queue.csv melalui pipeline validasi & deduplikasi standar.
+        Mendukung batch_code alfanumerik (mis. 'NK212-2611-0001') maupun angka murni.
+        """
+        self.ensure_master_queue()
+        self.ensure_coupon_index()
+
+        if retention_days is None:
+            retention_days = self.get_history_retention_days()
+
+        batch_code = self.sanitize_field(api_response.get("batch_code", ""))
+        sku_val = self.sanitize_field(api_response.get("sku", ""))
+        mat_val = self.sanitize_field(api_response.get("material_code", ""))
+        po_val = self.sanitize_field(api_response.get("po", ""))
+        if po_val in ("-", "nan", "None"):
+            po_val = ""
+        tgl_gen_val = self._format_date_dmy(api_response.get("tanggal_generate", ""))
+        items = api_response.get("items") or []
+        source_name = f"API_PETANI:{batch_code}" if batch_code else "API_PETANI"
+
+        printed_coupons_info = self.get_coupons_in_last_days(days=retention_days)
+        printed_coupons = set(printed_coupons_info.keys())
+
+        existing_master_coupons = {}
+        mq_df = self._read_master_queue_df()
+        next_id = 1
+        if not mq_df.empty:
+            for _, mr in mq_df.iterrows():
+                c_ex = str(mr.get("Coupon", "")).strip()
+                if c_ex:
+                    existing_master_coupons[c_ex] = {
+                        "file": str(mr.get("Source_File", "-")).strip(),
+                        "batch": str(mr.get("Batch", "-")).strip(),
+                        "po": str(mr.get("PO", "")).strip(),
+                        "status": str(mr.get("Status", "READY")).strip()
+                    }
+            if 'ID' in mq_df.columns:
+                valid_ids = [int(x) for x in mq_df['ID'] if str(x).strip().isdigit()]
+                if valid_ids:
+                    next_id = max(valid_ids) + 1
+
+        now_ts = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        valid_records = []
+        rejected_records = []
+        seen_in_this_upload = {}
+        total_loaded = len(items)
+
+        for idx, it in enumerate(items, start=1):
+            coupon_val = self.sanitize_field(it.get("coupon_code", "") if isinstance(it, dict) else str(it))
+            if not coupon_val or not sku_val or not mat_val or not batch_code:
+                missing = []
+                if not sku_val: missing.append("sku")
+                if not coupon_val: missing.append("coupon_code")
+                if not mat_val: missing.append("material_code")
+                if not batch_code: missing.append("batch_code")
+                rejected_records.append({
+                    "Row": idx, "File": source_name, "SKU": sku_val or "-", "Coupon": coupon_val or "-",
+                    "Material": mat_val or "-", "PO": po_val, "Batch": batch_code or "-",
+                    "Remark": "", "Tanggal_Generate": tgl_gen_val,
+                    "History_Status": "-", "Reusable": False,
+                    "Reason": f"Field API kosong: {', '.join(missing)}"
+                })
+                continue
+
+            if coupon_val in seen_in_this_upload:
+                prev = seen_in_this_upload[coupon_val]
+                rejected_records.append({
+                    "Row": idx, "File": source_name, "SKU": sku_val, "Coupon": coupon_val,
+                    "Material": mat_val, "PO": po_val, "Batch": batch_code,
+                    "Remark": "", "Tanggal_Generate": tgl_gen_val,
+                    "History_Status": "-", "Reusable": False,
+                    "Reason": f"Kupon duplikat pada respons API baris {prev['row']}"
+                })
+                continue
+
+            if coupon_val in existing_master_coupons:
+                mq_info = existing_master_coupons.get(coupon_val, {})
+                mq_st = str(mq_info.get("status", "")).strip().upper() if isinstance(mq_info, dict) else ""
+                if mq_st == "OK":
+                    mq_st = "PASS"
+                elif mq_st in ("NG", "FAIL"):
+                    mq_st = "FAILED"
+                is_reusable_mq = (mq_st == "UNUSED")
+                if is_reusable_mq:
+                    seen_in_this_upload[coupon_val] = {"file": source_name, "row": idx}
+                rejected_records.append({
+                    "Row": idx, "File": source_name, "SKU": sku_val, "Coupon": coupon_val,
+                    "Material": mat_val, "PO": po_val, "Batch": batch_code,
+                    "Remark": "", "Tanggal_Generate": tgl_gen_val,
+                    "History_Status": mq_st if mq_st else "-",
+                    "Reusable": is_reusable_mq,
+                    "Reason": f"Kupon sudah ada di antrean master (batch '{mq_info.get('batch', '-')}', berkas '{mq_info.get('file', '-')}')"
+                })
+                continue
+
+            if coupon_val in printed_coupons:
+                past_info = printed_coupons_info.get(coupon_val, {})
+                ts_val = past_info.get('timestamp', '') if isinstance(past_info, dict) else ''
+                ts_date = str(ts_val).strip()[:10] if ts_val else ''
+                past_status = str(past_info.get('status', '')).strip().upper() if isinstance(past_info, dict) else ''
+                if not past_status or past_status == 'NAN':
+                    past_status = '-'
+                elif past_status == 'OK':
+                    past_status = 'PASS'
+                elif past_status in ('NG', 'FAIL'):
+                    past_status = 'FAILED'
+                status_str = f" [Status: {past_status}]" if past_status != '-' else ""
+                if ts_date:
+                    reason_msg = f"Kupon duplikat riwayat produksi{status_str} (tgl {ts_date} - {retention_days} hari terakhir)"
+                else:
+                    reason_msg = f"Kupon duplikat riwayat produksi{status_str} ({retention_days} hari terakhir)"
+                is_reusable_hist = (past_status == "UNUSED")
+                if is_reusable_hist:
+                    seen_in_this_upload[coupon_val] = {"file": source_name, "row": idx}
+                rejected_records.append({
+                    "Row": idx, "File": source_name, "SKU": sku_val, "Coupon": coupon_val,
+                    "Material": mat_val, "PO": po_val, "Batch": batch_code,
+                    "Remark": "", "Tanggal_Generate": tgl_gen_val,
+                    "History_Status": past_status,
+                    "Reusable": is_reusable_hist,
+                    "Reason": reason_msg
+                })
+                continue
+
+            seen_in_this_upload[coupon_val] = {"file": source_name, "row": idx}
+            existing_master_coupons[coupon_val] = {"file": source_name, "batch": batch_code, "po": po_val, "status": "READY"}
+            valid_records.append({
+                "ID": str(next_id),
+                "Upload_Time": now_ts,
+                "Source_File": source_name,
+                "SKU": sku_val,
+                "Coupon": coupon_val,
+                "Material": mat_val,
+                "PO": po_val,
+                "Batch": batch_code,
+                "Tanggal_Packing": "",
+                "Remark": "",
+                "Tanggal_Generate": tgl_gen_val,
+                "Status": "READY",
+                "Reader1": "",
+                "Reader2": "",
+                "Judged_Time": ""
+            })
+            next_id += 1
+
+        if valid_records:
+            df_valid = pd.DataFrame(valid_records, columns=self.MASTER_QUEUE_COLUMNS)
+            if os.path.exists(self.master_queue_file) and os.stat(self.master_queue_file).st_size > 0:
+                try:
+                    df_existing_mq = self._read_master_queue_df()
+                    df_combined = pd.concat([df_existing_mq, df_valid], ignore_index=True)
+                    df_combined.to_csv(self.master_queue_file, index=False, encoding='utf-8')
+                except Exception:
+                    df_valid.to_csv(self.master_queue_file, mode='a', header=False, index=False, encoding='utf-8')
+            else:
+                df_valid.to_csv(self.master_queue_file, index=False, encoding='utf-8')
+
+        return {
+            "total_loaded": total_loaded,
+            "valid_count": len(valid_records),
+            "invalid_count": len(rejected_records),
+            "rejected_rows": rejected_records,
+            "valid_rows": valid_records,
+            "files_processed": 1,
+            "retention_days": retention_days,
+            "source_type": "API_PETANI",
+            "_source_files": [source_name],
+            "petani_meta": {
+                "batch_code": batch_code,
+                "sku": sku_val,
+                "material_code": mat_val,
+                "tanggal_generate": tgl_gen_val,
+                "total_alokasi": api_response.get("total_alokasi", total_loaded),
+                "total_pass": api_response.get("total_pass", 0),
+                "total_failed": api_response.get("total_failed", 0),
+                "total_belum_cetak": api_response.get("total_belum_cetak", total_loaded),
+                "request_id": api_response.get("request_id", ""),
+            }
+        }
+
     def reuse_unused_coupons(self, rows_to_reuse: list) -> dict:
         """
         Melepas kunci riwayat duplikasi khusus untuk kupon berstatus UNUSED
@@ -692,8 +875,15 @@ class DataManager:
             is_reusable = bool(r.get("Reusable", h_st == "UNUSED"))
             coupon_val = self.sanitize_field(r.get("Coupon", ""))
             is_b_int, _b_int, batch_val = self._normalize_batch_int(r.get("Batch", ""))
+            if not is_b_int:
+                # Mendukung batch_code alfanumerik (mis. dari API Petani App: NK212-2611-0001)
+                raw_b = self.sanitize_field(r.get("Batch", ""))
+                if raw_b and raw_b not in ("-", "nan", "None") and len(raw_b) <= 64:
+                    batch_val = raw_b
+                else:
+                    batch_val = ""
 
-            if h_st != "UNUSED" or not is_reusable or not coupon_val or not is_b_int or coupon_val in seen_coupons:
+            if h_st != "UNUSED" or not is_reusable or not coupon_val or not batch_val or coupon_val in seen_coupons:
                 skipped_count += 1
                 continue
 
@@ -1093,6 +1283,12 @@ class DataManager:
         for r in records:
             st_val = str(r.get("Status", "")).strip()
             st_upper = st_val.upper()
+            if st_upper in ("OK", "PASS"):
+                st_val = "PASS"
+                st_upper = "PASS"
+            elif st_upper in ("NG", "FAIL", "FAILED"):
+                st_val = "FAILED"
+                st_upper = "FAILED"
 
             sku_val = str(r.get("ProductSKU", r.get("SKU", "")) or "").strip()
             qr_val = str(r.get("CouponCode", r.get("QR", r.get("Coupon", r.get("Coupon QR", "")))) or "").strip()
@@ -1166,8 +1362,8 @@ class DataManager:
                 st_col = df['Status'].astype(str).str.strip().str.upper()
                 if st_req in ("PASS", "OK"):
                     df = df[st_col.isin(["PASS", "OK"])]
-                elif st_req in ("FAIL", "NG"):
-                    df = df[st_col.isin(["FAIL", "NG", "REMOVED"])]
+                elif st_req in ("FAILED", "FAIL", "NG"):
+                    df = df[st_col.isin(["FAILED", "FAIL", "NG", "REMOVED"])]
                 else:
                     df = df[st_col == st_req]
             return df
@@ -1225,18 +1421,19 @@ class DataManager:
         df = self.get_master_queue(po=po, batch=batch)
         if df.empty:
             return {
-                "total": 0, "ready": 0, "pass": 0, "fail": 0, "ok": 0, "ng": 0, "unused": 0,
+                "total": 0, "ready": 0, "pass": 0, "failed": 0, "fail": 0, "ok": 0, "ng": 0, "unused": 0,
                 "sku": "-", "material": "-"
             }
         statuses = df['Status'].astype(str).str.upper().tolist()
         sku = df['SKU'].iloc[0] if not df['SKU'].empty else "-"
         mat = df['Material'].iloc[0] if not df['Material'].empty else "-"
         pass_cnt = statuses.count("PASS") + statuses.count("OK")
-        fail_cnt = statuses.count("FAIL") + statuses.count("NG") + statuses.count("REMOVED")
+        fail_cnt = statuses.count("FAILED") + statuses.count("FAIL") + statuses.count("NG") + statuses.count("REMOVED")
         return {
             "total": len(df),
             "ready": statuses.count("READY"),
             "pass": pass_cnt,
+            "failed": fail_cnt,
             "fail": fail_cnt,
             "ok": pass_cnt,
             "ng": fail_cnt,
@@ -1397,8 +1594,8 @@ class DataManager:
         df_history = self._build_export_records_df(history_records, po=po_clean, batch=batch_clean)
         st_upper = df_history['Status'].astype(str).str.strip().str.upper() if 'Status' in df_history.columns else pd.Series(dtype=str)
         total_pass = int(st_upper.isin(['PASS', 'OK']).sum()) if 'Status' in df_history.columns else 0
-        total_fail = int(st_upper.isin(['FAIL', 'NG', 'REMOVED']).sum()) if 'Status' in df_history.columns else 0
-        total_printed = int(st_upper.isin(['PASS', 'OK', 'FAIL', 'NG', 'REMOVED']).sum()) if 'Status' in df_history.columns else len(df_history)
+        total_fail = int(st_upper.isin(['FAILED', 'FAIL', 'NG', 'REMOVED']).sum()) if 'Status' in df_history.columns else 0
+        total_printed = int(st_upper.isin(['PASS', 'OK', 'FAILED', 'FAIL', 'NG', 'REMOVED']).sum()) if 'Status' in df_history.columns else len(df_history)
 
         summary_data = {
             "PO": [po_clean if po_clean else "-"],
@@ -1406,7 +1603,7 @@ class DataManager:
             "Load Data": [total_load_data],
             "Total Print": [total_printed],
             "Total PASS": [total_pass],
-            "Total FAIL": [total_fail],
+            "Total FAILED": [total_fail],
             "Total Unused": [total_unused]
         }
         df_summary = pd.DataFrame(summary_data)
@@ -1474,7 +1671,7 @@ class DataManager:
                 "Total_Data": total_load_data, 
                 "Total_Print": total_printed, 
                 "Total_PASS": total_pass,
-                "Total_FAIL": total_fail,
+                "Total_FAILED": total_fail,
                 "Total_Unused": total_unused,
                 "Report_File": relative_report_path
             }])
@@ -1501,7 +1698,7 @@ class DataManager:
     # SESSION JOURNALING & CRASH RECOVERY (ver6.0)
     # ==========================================
 
-    def start_batch_session(self, po: str, batch: str, source_filename: str, total_target: int, raw_coupons: list = None, start_time: str = None) -> bool:
+    def start_batch_session(self, po: str, batch: str, source_filename: str, total_target: int, raw_coupons: list = None, start_time: str = None, is_petani_api: bool = False) -> bool:
         """Membuat jurnal sesi produksi aktif di disk saat batch mulai berjalan (ver6.0 Write-Ahead Journaling)"""
         try:
             start_ts = start_time if start_time else datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1511,6 +1708,7 @@ class DataManager:
                 "po": str(po).strip() if po else "-",
                 "batch": str(batch).strip() if batch else "-",
                 "source_filename": str(source_filename).strip() if source_filename else f"PO_{po}_Batch_{batch}",
+                "is_petani_api": bool(is_petani_api),
                 "total_target": int(total_target),
                 "start_time": start_ts,
                 "raw_coupons": raw_coupons or [],
@@ -1613,7 +1811,7 @@ class DataManager:
 
         total_judged = len(judged_records)
         total_pass = sum(1 for r in judged_records if str(r.get("Status", "")).upper() in ("PASS", "OK"))
-        total_fail = sum(1 for r in judged_records if str(r.get("Status", "")).upper() in ("FAIL", "NG", "REMOVED"))
+        total_fail = sum(1 for r in judged_records if str(r.get("Status", "")).upper() in ("FAILED", "FAIL", "NG", "REMOVED"))
         total_unused = max(0, target_total - total_judged)
 
         records = list(judged_records)
@@ -1693,10 +1891,13 @@ class DataManager:
             "batch": batch,
             "total_target": target_total,
             "total_pass": total_pass,
+            "total_failed": total_fail,
             "total_fail": total_fail,
             "total_ok": total_pass,
             "total_ng": total_fail,
             "total_unused": total_unused,
+            "is_petani_api": bool(session_data.get("is_petani_api", False) or str(source_fn).startswith("API_PETANI:")),
+            "records": records,
             "report_path": msg_or_path,
             "records_count": len(records),
             "records": records

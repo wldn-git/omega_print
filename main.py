@@ -532,6 +532,14 @@ class OmegaBatchApp:
         self.api_status_text = tk.StringVar(value="Belum Diuji")
         self.current_work_order_id = ""
         self.active_sys_status = "READY"
+
+        # --- API Petani App (Printer Benderang) Variables (ver8.0) ---
+        self.petani_base_url = tk.StringVar(value="https://petani-nk.com")
+        self.petani_printer_key = tk.StringVar(value="")
+        self.petani_printer_secret = tk.StringVar(value="")
+        self.petani_timeout = tk.StringVar(value="10")
+        self.petani_api_status_text = tk.StringVar(value="Belum Diuji")
+        self.current_batch_is_petani_api = False
         
         # --- Layout Coordinates ---
         self.coords = {
@@ -1665,6 +1673,18 @@ class OmegaBatchApp:
         )
         self.btn_upload_files.pack(side=tk.LEFT, padx=(0, 6))
 
+        self.btn_upload_petani_api = tk.Button(
+            f_actions,
+            text=tr("btn_upload_petani_api"),
+            font=("Segoe UI", 8, "bold"),
+            bg="#ea580c", fg="#ffffff",
+            activebackground="#c2410c", activeforeground="#ffffff",
+            relief="flat", bd=0, padx=12, pady=5, cursor="hand2",
+            command=self.open_petani_api_batch_dialog
+        )
+        self.btn_upload_petani_api.pack(side=tk.LEFT, padx=(0, 6))
+        self._bind_hover(self.btn_upload_petani_api, "#ea580c", "#c2410c")
+
         self.btn_upload_folder = ttk.Button(
             f_actions, text=tr("btn_choose_folder"), style="Toolbar.TButton",
             cursor="hand2", command=self.on_choose_upload_folder
@@ -1718,7 +1738,7 @@ class OmegaBatchApp:
         self.lbl_flt_status = tk.Label(f_filter, text=tr("lbl_filter_status"), font=("Segoe UI", 8, "bold"), fg="#334155", bg="#ffffff")
         self.lbl_flt_status.pack(side=tk.LEFT, padx=(0, 4))
         all_txt = "ALL" if i18n.get_lang() == "en" else "SEMUA"
-        self.cb_upload_filter_status = ttk.Combobox(f_filter, values=[all_txt, "READY", "PASS", "FAIL", "UNUSED"], state="readonly", width=10)
+        self.cb_upload_filter_status = ttk.Combobox(f_filter, values=[all_txt, "READY", "PASS", "FAILED", "UNUSED"], state="readonly", width=10)
         self.cb_upload_filter_status.set(all_txt)
         self.cb_upload_filter_status.pack(side=tk.LEFT, padx=(0, 10))
         self.cb_upload_filter_status.bind("<<ComboboxSelected>>", self.on_upload_filter_changed)
@@ -1829,8 +1849,8 @@ class OmegaBatchApp:
                     st = "PASS"
                     ok_cnt += 1
                     tag = ('ok',)
-                elif st in ("FAIL", "NG", "REMOVED"):
-                    st = "FAIL" if st == "NG" else st
+                elif st in ("FAILED", "FAIL", "NG", "REMOVED"):
+                    st = "FAILED" if st in ("NG", "FAIL") else st
                     ng_cnt += 1
                     tag = ('ng',)
                 elif st == "UNUSED":
@@ -1878,6 +1898,204 @@ class OmegaBatchApp:
             self.show_upload_validation_dialog(summary)
             self.refresh_upload_table(refresh_combos=True)
             self.populate_po_batch_selectors()
+
+    def open_petani_api_batch_dialog(self):
+        """Membuka form input Kode Batch untuk menarik kupon dari API Petani App (Printer Benderang) - ver8.0"""
+        dlg = tk.Toplevel(self.root)
+        dlg.title(tr("dlg_petani_api_title"))
+        dlg.geometry("500x295")
+        dlg.resizable(False, False)
+        dlg.configure(bg="#ffffff")
+        dlg.transient(self.root)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+
+        try:
+            dlg.update_idletasks()
+            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 250
+            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 148
+            dlg.geometry(f"+{x}+{y}")
+        except Exception:
+            pass
+
+        # Header industrial gelap dengan garis aksen oranye
+        f_hdr = tk.Frame(dlg, bg="#1e293b", padx=18, pady=12)
+        f_hdr.pack(fill=tk.X)
+        tk.Label(
+            f_hdr, text=tr("dlg_petani_api_title"),
+            font=("Segoe UI", 11, "bold"), fg="#ffffff", bg="#1e293b"
+        ).pack(anchor="w")
+        tk.Label(
+            f_hdr, text=tr("dlg_petani_api_sub"),
+            font=("Segoe UI", 8), fg="#cbd5e1", bg="#1e293b"
+        ).pack(anchor="w", pady=(2, 0))
+        tk.Frame(dlg, bg="#ea580c", height=3).pack(fill=tk.X)
+
+        # Body
+        f_body = tk.Frame(dlg, bg="#ffffff", padx=18, pady=14)
+        f_body.pack(fill=tk.BOTH, expand=True)
+
+        b_url_disp = self.petani_base_url.get().strip() if hasattr(self, 'petani_base_url') else "https://petani-nk.com"
+        tk.Label(
+            f_body,
+            text=f"Endpoint: POST {b_url_disp.rstrip('/')}/api/printer/coupon",
+            font=("Consolas", 8), fg="#64748b", bg="#f8fafc",
+            highlightthickness=1, highlightbackground="#e2e8f0",
+            padx=8, pady=4, anchor="w"
+        ).pack(fill=tk.X, pady=(0, 12))
+
+        tk.Label(
+            f_body, text=tr("lbl_petani_batch_code"),
+            font=("Segoe UI", 9, "bold"), fg="#0f172a", bg="#ffffff"
+        ).pack(anchor="w", pady=(0, 4))
+
+        var_batch = tk.StringVar(value="")
+        ent_batch = ttk.Entry(f_body, textvariable=var_batch, font=("Segoe UI", 11))
+        ent_batch.pack(fill=tk.X, ipady=4)
+        ent_batch.focus_set()
+
+        tk.Label(
+            f_body,
+            text="Contoh format: NK212-2611-0001 (maksimal 64 karakter)" if i18n.get_lang() == "id"
+            else "Example format: NK212-2611-0001 (max 64 characters)",
+            font=("Segoe UI", 8, "italic"), fg="#64748b", bg="#ffffff"
+        ).pack(anchor="w", pady=(3, 8))
+
+        lbl_status = tk.Label(
+            f_body, text="", font=("Segoe UI", 8, "bold"),
+            fg="#334155", bg="#ffffff", anchor="w", justify="left", wraplength=460
+        )
+        lbl_status.pack(fill=tk.X, pady=(2, 0))
+
+        # Footer buttons
+        f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=10, highlightthickness=1, highlightbackground="#e2e8f0")
+        f_btns.pack(fill=tk.X, side=tk.BOTTOM)
+
+        fetch_state = {"busy": False}
+
+        def _do_fetch(event=None):
+            if fetch_state["busy"]:
+                return
+            bcode = var_batch.get().strip()
+            if not bcode:
+                lbl_status.config(
+                    text="Masukkan kode batch terlebih dahulu." if i18n.get_lang() == "id" else "Please enter a batch code first.",
+                    fg="#dc2626"
+                )
+                ent_batch.focus_set()
+                return
+
+            b_url = self.petani_base_url.get().strip() if hasattr(self, 'petani_base_url') else ""
+            p_key = self.petani_printer_key.get().strip() if hasattr(self, 'petani_printer_key') else ""
+            p_sec = self.petani_printer_secret.get().strip() if hasattr(self, 'petani_printer_secret') else ""
+            try:
+                tout = float(self.petani_timeout.get().strip())
+            except Exception:
+                tout = 10.0
+
+            if not b_url or not p_key or not p_sec:
+                lbl_status.config(
+                    text=(
+                        "Konfigurasi API Petani App (Base URL, X-Printer-Key, X-Printer-Secret) belum lengkap. "
+                        "Silakan atur di Tab Koneksi."
+                        if i18n.get_lang() == "id" else
+                        "Petani App API config (Base URL, X-Printer-Key, X-Printer-Secret) is incomplete. "
+                        "Configure it in Connectivity tab."
+                    ),
+                    fg="#dc2626"
+                )
+                return
+
+            fetch_state["busy"] = True
+            btn_fetch.config(state="disabled", text=tr("btn_petani_fetching"))
+            ent_batch.config(state="disabled")
+            lbl_status.config(
+                text=f"Menghubungi API Petani App untuk Batch {bcode}..." if i18n.get_lang() == "id"
+                else f"Contacting Petani App API for Batch {bcode}...",
+                fg="#1d4ed8"
+            )
+
+            def _worker():
+                res = self.api_manager.fetch_petani_batch_coupons(
+                    bcode,
+                    base_url=b_url,
+                    printer_key=p_key,
+                    printer_secret=p_sec,
+                    timeout=tout,
+                )
+
+                def _on_res():
+                    fetch_state["busy"] = False
+                    if not dlg.winfo_exists():
+                        return
+                    if not res.get("success"):
+                        code = res.get("code", "ERROR")
+                        msg = res.get("message", "Gagal mengambil data batch.")
+                        req_id = res.get("request_id", "")
+                        req_sfx = f" [req: {req_id}]" if req_id else ""
+                        lbl_status.config(text=f"[{code}] {msg}{req_sfx}", fg="#dc2626")
+                        btn_fetch.config(state="normal", text=tr("btn_petani_fetch"))
+                        ent_batch.config(state="normal")
+                        ent_batch.focus_set()
+                        self.log_msg(f"[PETANI API ERROR] Batch {bcode}: [{code}] {msg}{req_sfx}")
+                        return
+
+                    api_data = res.get("data", {})
+                    try:
+                        dlg.grab_release()
+                    except Exception:
+                        pass
+                    try:
+                        dlg.destroy()
+                    except Exception:
+                        pass
+
+                    summary = self.data_manager.ingest_petani_api_batch(api_data)
+                    if isinstance(summary, dict):
+                        live_res = self.try_live_append_rows(summary.get("valid_rows", []), source="API PETANI")
+                        if live_res.get("appended_count", 0) > 0:
+                            summary["_live_append_info"] = live_res
+                    self.log_msg(
+                        f"[PETANI API] Batch {bcode} berhasil ditarik "
+                        f"(Dimuat: {summary.get('total_loaded', 0)}, Sah: {summary.get('valid_count', 0)}, "
+                        f"Ditolak: {summary.get('invalid_count', 0)})."
+                    )
+                    self.show_upload_validation_dialog(summary)
+                    self.refresh_upload_table(refresh_combos=True)
+                    self.populate_po_batch_selectors()
+
+                self.schedule_gui_callback(_on_res)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        btn_cancel = ttk.Button(
+            f_btns,
+            text="Batal" if i18n.get_lang() == "id" else "Cancel",
+            style="Toolbar.TButton",
+            command=dlg.destroy
+        )
+        btn_cancel.pack(side=tk.LEFT)
+
+        btn_fetch = tk.Button(
+            f_btns,
+            text=tr("btn_petani_fetch"),
+            font=("Segoe UI", 9, "bold"),
+            bg="#ea580c", fg="#ffffff",
+            activebackground="#c2410c", activeforeground="#ffffff",
+            relief="flat", bd=0, padx=16, pady=6, cursor="hand2",
+            command=_do_fetch
+        )
+        btn_fetch.pack(side=tk.RIGHT)
+        self._bind_hover(btn_fetch, "#ea580c", "#c2410c")
+
+        ent_batch.bind("<Return>", _do_fetch)
+        dlg.ent_batch = ent_batch
+        dlg.btn_fetch = btn_fetch
+        dlg.lbl_status = lbl_status
+        dlg.var_batch = var_batch
+        self._last_petani_api_dlg = dlg
 
     def on_choose_upload_folder(self):
         """Memilih folder untuk memuat seluruh berkas Excel/CSV di dalamnya ke antrean master"""
@@ -1967,7 +2185,23 @@ class OmegaBatchApp:
         
         files_count = summary.get("files_processed", 1)
         ret_days = summary.get("retention_days", self.data_manager.get_history_retention_days())
-        if i18n.get_lang() == "en":
+        petani_meta = summary.get("petani_meta") if isinstance(summary, dict) else None
+        if isinstance(petani_meta, dict):
+            if i18n.get_lang() == "en":
+                sub_text = (
+                    f"Petani App API | Batch: {petani_meta.get('batch_code', '-')} | "
+                    f"Allocation: {petani_meta.get('total_alokasi', 0)} | "
+                    f"Unprinted: {petani_meta.get('total_belum_cetak', 0)} "
+                    f"(Duplicate History Filter: {ret_days} Days):"
+                )
+            else:
+                sub_text = (
+                    f"API Petani App | Batch: {petani_meta.get('batch_code', '-')} | "
+                    f"Alokasi: {petani_meta.get('total_alokasi', 0)} | "
+                    f"Belum Cetak: {petani_meta.get('total_belum_cetak', 0)} "
+                    f"(Filter Duplikat Riwayat: {ret_days} Hari):"
+                )
+        elif i18n.get_lang() == "en":
             sub_text = f"Inspection results from {files_count} file(s) loaded (Duplicate History Filter: {ret_days} Days):"
         else:
             sub_text = f"Hasil pemeriksaan dari {files_count} berkas yang dimuat (Filter Duplikat Riwayat: {ret_days} Hari):"
@@ -2241,8 +2475,8 @@ class OmegaBatchApp:
                     h_st = "-"
                 elif h_st == "OK":
                     h_st = "PASS"
-                elif h_st == "NG":
-                    h_st = "FAIL"
+                elif h_st in ("NG", "FAIL"):
+                    h_st = "FAILED"
 
                 is_reusable = (h_st == "UNUSED") and bool(r.get("Reusable", True))
                 sel_mark = "[ ]" if is_reusable else "-"
@@ -2250,7 +2484,7 @@ class OmegaBatchApp:
                 tag = ""
                 if h_st == "PASS":
                     tag = "hist_ok"
-                elif h_st in ("FAIL", "REMOVED"):
+                elif h_st in ("FAILED", "FAIL", "REMOVED"):
                     tag = "hist_ng"
                 elif h_st == "UNUSED":
                     tag = "hist_unused"
@@ -2731,13 +2965,13 @@ class OmegaBatchApp:
                     h_st = "-"
                 elif h_st == "OK":
                     h_st = "PASS"
-                elif h_st == "NG":
-                    h_st = "FAIL"
+                elif h_st in ("NG", "FAIL"):
+                    h_st = "FAILED"
 
                 tag = ""
                 if h_st == "PASS":
                     tag = "hist_ok"
-                elif h_st in ("FAIL", "REMOVED"):
+                elif h_st in ("FAILED", "FAIL", "REMOVED"):
                     tag = "hist_ng"
                 elif h_st == "UNUSED":
                     tag = "hist_unused"
@@ -3218,6 +3452,10 @@ class OmegaBatchApp:
         self.expected_total_judgments = len(df_ready)
         self.raw_master_batch_data = df_ready.to_dict('records')
         self.active_batch_items = list(self.raw_master_batch_data)
+        self.current_batch_is_petani_api = any(
+            str(r.get("Source_File", "")).strip().upper().startswith("API_PETANI:")
+            for r in self.raw_master_batch_data
+        )
         self.history_records.clear()
 
         # Bersihkan tabel treeview (tidak memuat ribuan baris kosong di awal sesuai UX ver5.0)
@@ -3429,8 +3667,14 @@ class OmegaBatchApp:
                     "Batch": active_batch,
                     "Remark": row_remark,
                     "Tanggal_Generate": row_tgl_gen,
+                    "Source_File": str(r.get("Source_File", "") or "").strip(),
                     "Status": "READY"
                 }
+                if (
+                    str(source).strip().upper() == "API PETANI"
+                    or norm_rec["Source_File"].upper().startswith("API_PETANI:")
+                ):
+                    self.current_batch_is_petani_api = True
                 self.raw_master_batch_data.append(norm_rec)
                 self.active_batch_items.append(norm_rec)
                 if getattr(self, 'is_printing', False) or getattr(self, '_live_print_items', None):
@@ -3523,7 +3767,7 @@ class OmegaBatchApp:
                     self.lbl_active_status_pill.config(text=status, fg="#1e40af", bg="#dbeafe")
                 elif status in (tr("st_qc_ok"), "OK", "PASS"):
                     self.lbl_active_status_pill.config(text=status, fg="#166534", bg="#dcfce7")
-                elif status in (tr("st_qc_ng"), "NG", "FAIL"):
+                elif status in (tr("st_qc_ng"), "NG", "FAIL", "FAILED"):
                     self.lbl_active_status_pill.config(text=status, fg="#991b1b", bg="#fee2e2")
                 else:
                     self.lbl_active_status_pill.config(text=status, fg="#475569", bg="#e2e8f0")
@@ -3541,12 +3785,12 @@ class OmegaBatchApp:
                 pass
 
     def set_table_filter(self, filter_mode: str):
-        """Menyaring tampilan kupon pada tabel Print QR (SEMUA / PASS / FAIL) sesuai UX Bab 4.3"""
+        """Menyaring tampilan kupon pada tabel Print QR (SEMUA / PASS / FAILED) sesuai UX Bab 4.3"""
         norm_mode = str(filter_mode).strip().upper()
         if norm_mode == "OK":
             norm_mode = "PASS"
-        elif norm_mode == "NG":
-            norm_mode = "FAIL"
+        elif norm_mode in ("NG", "FAIL", "FAILED"):
+            norm_mode = "FAILED"
         self.active_table_filter = norm_mode
         if hasattr(self, 'btn_filter_all'):
             if norm_mode == "SEMUA":
@@ -3559,7 +3803,7 @@ class OmegaBatchApp:
             else:
                 self.btn_filter_ok.config(bg="#f1f5f9", fg="#166534")
         if hasattr(self, 'btn_filter_ng'):
-            if norm_mode == "FAIL":
+            if norm_mode == "FAILED":
                 self.btn_filter_ng.config(bg="#dc2626", fg="#ffffff")
             else:
                 self.btn_filter_ng.config(bg="#f1f5f9", fg="#991b1b")
@@ -3573,8 +3817,8 @@ class OmegaBatchApp:
         filter_mode = str(getattr(self, 'active_table_filter', "SEMUA")).strip().upper()
         if filter_mode == "OK":
             filter_mode = "PASS"
-        elif filter_mode == "NG":
-            filter_mode = "FAIL"
+        elif filter_mode in ("NG", "FAIL", "FAILED"):
+            filter_mode = "FAILED"
 
         # Jika sudah ada riwayat cetak batch aktif (mode streamlined TERAKHIR)
         if getattr(self, 'history_records', None):
@@ -3583,10 +3827,10 @@ class OmegaBatchApp:
             for r in reversed(self.history_records):
                 st = str(r.get("Status", "PASS")).strip().upper()
                 is_pass = st in ("PASS", "OK")
-                is_fail = st in ("FAIL", "NG", "REMOVED")
+                is_fail = st in ("FAILED", "FAIL", "NG", "REMOVED")
                 if filter_mode == "PASS" and not is_pass:
                     continue
-                if filter_mode == "FAIL" and not is_fail:
+                if filter_mode == "FAILED" and not is_fail:
                     continue
                 tag = ('ok',) if is_pass else ('ng',)
                 if st == "REMOVED":
@@ -3611,10 +3855,10 @@ class OmegaBatchApp:
         for row in items:
             st = str(row.get("Status", "READY")).strip().upper()
             is_pass = st in ("PASS", "OK")
-            is_fail = st in ("FAIL", "NG", "REMOVED")
+            is_fail = st in ("FAILED", "FAIL", "NG", "REMOVED")
             if filter_mode == "PASS" and not is_pass:
                 continue
-            if filter_mode == "FAIL" and not is_fail:
+            if filter_mode == "FAILED" and not is_fail:
                 continue
 
             sku_val = str(row.get("SKU", "-"))
@@ -3811,7 +4055,7 @@ class OmegaBatchApp:
         self.btn_filter_ng = tk.Button(
             f_pills, text=tr("btn_filter_ng"), font=("Segoe UI", 8, "bold"),
             bg="#f1f5f9", fg="#991b1b", relief="flat", bd=0, padx=8, pady=3, cursor="hand2",
-            command=lambda: self.set_table_filter("FAIL")
+            command=lambda: self.set_table_filter("FAILED")
         )
         self.btn_filter_ng.pack(side=tk.LEFT, padx=(0, 2))
 
@@ -4610,6 +4854,16 @@ class OmegaBatchApp:
             if "api_timeout" in cfg: self.api_timeout.set(str(cfg["api_timeout"]))
             if "api_auto_sync_batch" in cfg: self.api_auto_sync_batch.set(bool(cfg["api_auto_sync_batch"]))
             if "api_auto_sync_box" in cfg: self.api_auto_sync_box.set(bool(cfg["api_auto_sync_box"]))
+
+            # API Petani App - Printer Benderang (ver8.0)
+            if "petani_base_url" in cfg and hasattr(self, 'petani_base_url'):
+                self.petani_base_url.set(str(cfg["petani_base_url"]))
+            if "petani_printer_key" in cfg and hasattr(self, 'petani_printer_key'):
+                self.petani_printer_key.set(str(cfg["petani_printer_key"]))
+            if "petani_printer_secret" in cfg and hasattr(self, 'petani_printer_secret'):
+                self.petani_printer_secret.set(str(cfg["petani_printer_secret"]))
+            if "petani_timeout" in cfg and hasattr(self, 'petani_timeout'):
+                self.petani_timeout.set(str(cfg["petani_timeout"]))
             if hasattr(self, 'api_manager'):
                 self.api_manager.update_config(cfg)
         except Exception as e:
@@ -4650,6 +4904,10 @@ class OmegaBatchApp:
             "api_timeout": self.api_timeout.get(),
             "api_auto_sync_batch": self.api_auto_sync_batch.get(),
             "api_auto_sync_box": self.api_auto_sync_box.get(),
+            "petani_base_url": self.petani_base_url.get().strip() if hasattr(self, 'petani_base_url') else "https://petani-nk.com",
+            "petani_printer_key": self.petani_printer_key.get().strip() if hasattr(self, 'petani_printer_key') else "",
+            "petani_printer_secret": self.petani_printer_secret.get().strip() if hasattr(self, 'petani_printer_secret') else "",
+            "petani_timeout": self.petani_timeout.get().strip() if hasattr(self, 'petani_timeout') else "10",
             "language": i18n.get_lang()
         })
         success = self.data_manager.save_config(cfg)
@@ -4891,7 +5149,96 @@ class OmegaBatchApp:
         # Panggil fungsi pertama kali untuk set view TCP
         self.on_modbus_mode_change(None)
 
-        # --- 4. INTEGRASI API SISTEM UTAMA (ERP / MES / CLOUD) ---
+        # --- 4. API PETANI APP (PRINTER BENDERANG) - ver8.0 ---
+        self.petani_api_frame = ttk.LabelFrame(scroll_content, text=tr("conn_petani_api_group"), padding="12")
+        self.petani_api_frame.pack(fill=tk.X, pady=(0, 8))
+
+        petani_hdr = ttk.Frame(self.petani_api_frame)
+        petani_hdr.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(
+            petani_hdr,
+            text="Endpoint: POST /api/printer/coupon & POST /api/printer/result",
+            font=("Consolas", 8),
+            foreground="#64748b"
+        ).pack(side=tk.LEFT)
+        self.lbl_petani_api_status = tk.Label(
+            petani_hdr,
+            textvariable=self.petani_api_status_text,
+            font=("Segoe UI", 8, "bold"),
+            fg="#475569", bg="#f8fafc",
+            padx=10, pady=3, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground="#cbd5e1"
+        )
+        self.lbl_petani_api_status.pack(side=tk.RIGHT)
+
+        # Row 1: Base URL & Timeout
+        p_row1 = ttk.Frame(self.petani_api_frame)
+        p_row1.pack(fill=tk.X, pady=3)
+        self.lbl_petani_base_url = ttk.Label(p_row1, text=tr("lbl_petani_base_url"), width=18)
+        self.lbl_petani_base_url.pack(side=tk.LEFT)
+        self.ent_petani_url = ttk.Entry(p_row1, textvariable=self.petani_base_url, width=48)
+        self.ent_petani_url.pack(side=tk.LEFT, padx=(0, 15))
+        ttk.Label(p_row1, text="Timeout (dtk):").pack(side=tk.LEFT)
+        self.ent_petani_timeout = ttk.Entry(p_row1, textvariable=self.petani_timeout, width=6)
+        self.ent_petani_timeout.pack(side=tk.LEFT, padx=5)
+
+        # Row 2: X-Printer-Key
+        p_row2 = ttk.Frame(self.petani_api_frame)
+        p_row2.pack(fill=tk.X, pady=3)
+        self.lbl_petani_key = ttk.Label(p_row2, text=tr("lbl_petani_key"), width=18)
+        self.lbl_petani_key.pack(side=tk.LEFT)
+        self.ent_petani_key = ttk.Entry(p_row2, textvariable=self.petani_printer_key, width=48)
+        self.ent_petani_key.pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(p_row2, text="(Header: X-Printer-Key)", font=("Segoe UI", 8, "italic"), foreground="#64748b").pack(side=tk.LEFT)
+
+        # Row 3: X-Printer-Secret + Show/Hide
+        p_row3 = ttk.Frame(self.petani_api_frame)
+        p_row3.pack(fill=tk.X, pady=3)
+        self.lbl_petani_secret = ttk.Label(p_row3, text=tr("lbl_petani_secret"), width=18)
+        self.lbl_petani_secret.pack(side=tk.LEFT)
+        self.ent_petani_secret = ttk.Entry(p_row3, textvariable=self.petani_printer_secret, width=48, show="*")
+        self.ent_petani_secret.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.var_show_petani_secret = tk.BooleanVar(value=False)
+        def _toggle_petani_secret_vis():
+            if self.var_show_petani_secret.get():
+                self.ent_petani_secret.config(show="")
+                self.btn_petani_sec_vis.config(text=tr("btn_hide_key"))
+            else:
+                self.ent_petani_secret.config(show="*")
+                self.btn_petani_sec_vis.config(text=tr("btn_show_key"))
+
+        self.btn_petani_sec_vis = tk.Button(
+            p_row3, text=tr("btn_show_key"), font=("Segoe UI", 8, "bold"),
+            bg="#f8fafc", fg="#334155", activebackground="#e2e8f0",
+            relief="flat", bd=0, highlightthickness=1, highlightbackground="#cbd5e1",
+            padx=8, pady=2, cursor="hand2",
+            command=lambda: [self.var_show_petani_secret.set(not self.var_show_petani_secret.get()), _toggle_petani_secret_vis()]
+        )
+        self.btn_petani_sec_vis.pack(side=tk.LEFT, padx=(0, 10))
+        self._bind_hover(self.btn_petani_sec_vis, "#f8fafc", "#e2e8f0")
+        ttk.Label(p_row3, text="(Header: X-Printer-Secret)", font=("Segoe UI", 8, "italic"), foreground="#64748b").pack(side=tk.LEFT)
+
+        # Row 4: Action buttons
+        p_row4 = ttk.Frame(self.petani_api_frame)
+        p_row4.pack(fill=tk.X, pady=(6, 2))
+        self.btn_test_petani_api = tk.Button(
+            p_row4, text=tr("btn_test_petani_api"),
+            font=("Segoe UI", 8, "bold"),
+            bg="#ea580c", fg="#ffffff", activebackground="#c2410c", activeforeground="#ffffff",
+            relief="flat", bd=0, padx=12, pady=5, cursor="hand2",
+            command=self.test_petani_api_connection
+        )
+        self.btn_test_petani_api.pack(side=tk.LEFT, padx=(0, 8))
+        self._bind_hover(self.btn_test_petani_api, "#ea580c", "#c2410c")
+
+        self.btn_save_petani_api = ttk.Button(
+            p_row4, text=tr("btn_save_cfg"),
+            command=lambda: self.save_hardware_config(show_msg=True)
+        )
+        self.btn_save_petani_api.pack(side=tk.LEFT)
+
+        # --- 5. INTEGRASI API SISTEM UTAMA (ERP / MES / CLOUD) ---
         self.api_frame = ttk.LabelFrame(scroll_content, text=tr("conn_api_group"), padding="12")
         self.api_frame.pack(fill=tk.X, pady=(0, 8))
 
@@ -5117,7 +5464,7 @@ class OmegaBatchApp:
                 raw_tot = row.get("Total_Data", 0)
                 raw_tp  = row.get("Total_Print", 0)
                 raw_tok = row.get("Total_PASS", row.get("Total_OK", None))
-                raw_tng = row.get("Total_FAIL", row.get("Total_NG", 0))
+                raw_tng = row.get("Total_FAILED", row.get("Total_FAIL", row.get("Total_NG", 0)))
                 raw_un  = row.get("Total_Unused", None)
                 
                 try:
@@ -6200,7 +6547,8 @@ class OmegaBatchApp:
                     source_filename=getattr(self, 'current_filename', ''),
                     total_target=self.expected_total_judgments,
                     raw_coupons=raw_coupons_list,
-                    start_time=getattr(self, 'batch_start_time', None)
+                    start_time=getattr(self, 'batch_start_time', None),
+                    is_petani_api=bool(getattr(self, 'current_batch_is_petani_api', False))
                 )
             except Exception as e_sess:
                 print(f"[SESSION START ERROR] {e_sess}")
@@ -6881,8 +7229,8 @@ class OmegaBatchApp:
         box_remark = row_data.get('remark', '') if row_data else ''
         box_tgl_gen = row_data.get('tanggal_generate', '') if row_data else ''
 
-        s1_str = str(side1_val) if side1_val is not None else ("PASS" if is_ok else "FAIL")
-        s2_str = str(side2_val) if side2_val is not None else ("PASS" if is_ok else "FAIL")
+        s1_str = str(side1_val) if side1_val is not None else ("PASS" if is_ok else "FAILED")
+        s2_str = str(side2_val) if side2_val is not None else ("PASS" if is_ok else "FAILED")
         
         self.history_records.append({
             "Cycle": self.print_cycle,
@@ -6896,7 +7244,7 @@ class OmegaBatchApp:
             "Tanggal Packing": now_packing_ts,
             "Remark": box_remark,
             "Tanggal Generate": box_tgl_gen,
-            "Status": "PASS" if is_ok else "FAIL",
+            "Status": "PASS" if is_ok else "FAILED",
             "Scanner 1": s1_str,
             "Scanner 2": s2_str
         })
@@ -6944,9 +7292,9 @@ class OmegaBatchApp:
                 self.consecutive_ng_has_mismatch = True
             if side1_val is not None or side2_val is not None:
                 mm_tag = " [MISMATCH]" if is_this_mismatch else ""
-                self.log_msg(f"[FAIL]{mm_tag} No.{box_no} (S1: {s1_str} | S2: {s2_str})")
+                self.log_msg(f"[FAILED]{mm_tag} No.{box_no} (S1: {s1_str} | S2: {s2_str})")
             else:
-                self.log_msg(f"[FAIL] No.{box_no}")
+                self.log_msg(f"[FAILED] No.{box_no}")
             st_ng_txt = tr("st_qc_ng")
             if item_id in self.tree.get_children():
                 self.tree.item(item_id, tags=('ng',))
@@ -7026,7 +7374,7 @@ class OmegaBatchApp:
 
         # Rekam ke mapping checkpoint & simpan ke disk secara incremental (Solusi 5)
         self.checkpoint_judged_map[str(box_no)] = {
-            "status": "PASS" if is_ok else "FAIL",
+            "status": "PASS" if is_ok else "FAILED",
             "s1": s1_str,
             "s2": s2_str,
             "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -7041,7 +7389,7 @@ class OmegaBatchApp:
                 "sku": box_sku,
                 "qr": box_qr,
                 "matl_code": box_mat,
-                "status": "PASS" if is_ok else "FAIL",
+                "status": "PASS" if is_ok else "FAILED",
                 "scanner1": s1_str,
                 "scanner2": s2_str,
                 "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -7747,6 +8095,92 @@ class OmegaBatchApp:
     # ==========================================
     # 7. EXPORT EXCEL HISTORY & SMART FOLDER
     # ==========================================
+    def test_petani_api_connection(self):
+        """Menguji koneksi & kredensial API Petani App (Printer Benderang) secara non-blocking - ver8.0"""
+        b_url = self.petani_base_url.get().strip() if hasattr(self, 'petani_base_url') else ""
+        p_key = self.petani_printer_key.get().strip() if hasattr(self, 'petani_printer_key') else ""
+        p_sec = self.petani_printer_secret.get().strip() if hasattr(self, 'petani_printer_secret') else ""
+        try:
+            tout = float(self.petani_timeout.get().strip())
+        except Exception:
+            tout = 8.0
+
+        self.petani_api_status_text.set("Menguji koneksi...")
+        if hasattr(self, 'lbl_petani_api_status'):
+            self.lbl_petani_api_status.config(fg="#1d4ed8", bg="#eff6ff", highlightbackground="#93c5fd")
+
+        def _worker():
+            ok, msg, latency = self.api_manager.test_petani_connection(
+                base_url=b_url,
+                printer_key=p_key,
+                printer_secret=p_sec,
+                timeout=tout,
+            )
+
+            def _on_done():
+                if ok:
+                    self.petani_api_status_text.set(f"Terhubung ({latency} ms)")
+                    if hasattr(self, 'lbl_petani_api_status'):
+                        self.lbl_petani_api_status.config(fg="#15803d", bg="#f0fdf4", highlightbackground="#86efac")
+                    self.log_msg(f"[PETANI API] {msg}")
+                    messagebox.showinfo("API Petani App", msg, parent=self.root)
+                else:
+                    self.petani_api_status_text.set("Gagal Terhubung")
+                    if hasattr(self, 'lbl_petani_api_status'):
+                        self.lbl_petani_api_status.config(fg="#b91c1c", bg="#fef2f2", highlightbackground="#fca5a5")
+                    self.log_msg(f"[PETANI API ERROR] {msg}")
+                    messagebox.showerror("API Petani App", msg, parent=self.root)
+
+            self.schedule_gui_callback(_on_done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _dispatch_petani_result_sync(self, records: list, batch_code: str, on_progress=None, on_done=None):
+        """
+        Mengirim hasil produksi seluruh kupon batch ke POST /api/printer/result di background thread (ver8.0).
+        Aman dipanggil dari Normal Completion, Force Stop, maupun Auto-Stop Crash Recovery.
+        """
+        recs = list(records or [])
+        b_url = self.petani_base_url.get().strip() if hasattr(self, 'petani_base_url') else ""
+        p_key = self.petani_printer_key.get().strip() if hasattr(self, 'petani_printer_key') else ""
+        p_sec = self.petani_printer_secret.get().strip() if hasattr(self, 'petani_printer_secret') else ""
+        try:
+            tout = float(self.petani_timeout.get().strip()) if hasattr(self, 'petani_timeout') else 8.0
+        except Exception:
+            tout = 8.0
+
+        def _worker():
+            def _cb(done_cnt, total_cnt, ok_cnt, fail_cnt):
+                if on_progress:
+                    self.schedule_gui_callback(lambda d=done_cnt, t=total_cnt, o=ok_cnt, f=fail_cnt: on_progress(d, t, o, f))
+
+            res = self.api_manager.send_petani_batch_results(
+                recs,
+                batch_code=batch_code,
+                base_url=b_url,
+                printer_key=p_key,
+                printer_secret=p_sec,
+                timeout=tout,
+                max_workers=4,
+                progress_callback=_cb,
+            )
+            ok_tot = res.get("sent_ok", 0) + res.get("duplicate", 0)
+            tot = res.get("total", 0)
+            f_cnt = res.get("failed_count", 0)
+            self.log_msg(
+                f"[PETANI API SYNC] Batch {batch_code}: {ok_tot}/{tot} terkirim "
+                f"(OK: {res.get('sent_ok', 0)}, Duplicate: {res.get('duplicate', 0)}, Gagal: {f_cnt})."
+            )
+            if f_cnt > 0 and res.get("errors_sample"):
+                self.log_msg(f"[PETANI API SYNC ERROR] Contoh gagal: {' | '.join(res['errors_sample'][:3])}")
+
+            if on_done:
+                self.schedule_gui_callback(lambda r=res: on_done(r))
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+        return t
+
     def generate_history_excel(self, total_unused=0):
         if not self.history_records and total_unused == 0: return
         self.log_msg("Menyusun file Report Print History (Excel) di background thread (S2)...")
@@ -7758,6 +8192,7 @@ class OmegaBatchApp:
         start_time = getattr(self, 'batch_start_time', datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
         po_cur = getattr(self, 'selected_po', '')
         batch_cur = getattr(self, 'selected_batch', '')
+        is_petani_batch = bool(getattr(self, 'current_batch_is_petani_api', False))
 
         # Masukkan seluruh kupon yang belum divalidasi ke records dengan status UNUSED (Tanggal Packing dikosongkan)
         if total_unused > 0:
@@ -7845,6 +8280,7 @@ class OmegaBatchApp:
                             "total_target": target_total,
                             "total_judged": getattr(self, 'current_judgments', self.count_ok + self.count_ng),
                             "total_pass": self.count_ok,
+                            "total_failed": self.count_ng,
                             "total_fail": self.count_ng,
                             "total_ok": self.count_ok,
                             "total_ng": self.count_ng,
@@ -7895,7 +8331,8 @@ class OmegaBatchApp:
                         ng=self.count_ng,
                         unused=total_unused,
                         report_path=msg_or_path,
-                        records=records
+                        records=records,
+                        is_petani_api=is_petani_batch
                     )
                 else:
                     self.log_msg(f"ERROR Export Excel: {msg_or_path}")
@@ -7903,12 +8340,13 @@ class OmegaBatchApp:
 
         threading.Thread(target=_worker_save, daemon=True).start()
 
-    def show_completion_interactive_dialog(self, po: str, batch: str, total: int, ok: int, ng: int, unused: int = 0, report_path: str = "", records: list = None):
-        """Menampilkan popup interaktif 'PRODUKSI SELESAI' dengan metrik OK, NG, dan UNUSED (ver5.0)"""
+    def show_completion_interactive_dialog(self, po: str, batch: str, total: int, ok: int, ng: int, unused: int = 0, report_path: str = "", records: list = None, is_petani_api: bool = False):
+        """Menampilkan popup interaktif 'PRODUKSI SELESAI' dengan metrik PASS, FAILED, UNUSED & Auto-Sync API Petani App (ver8.0)"""
         records = records or []
         dlg = tk.Toplevel(self.root)
         dlg.title(tr("msg_batch_completed_interactive_title"))
-        dlg.geometry("540x310")
+        dlg_h = 378 if is_petani_api else 310
+        dlg.geometry(f"560x{dlg_h}")
         dlg.resizable(False, False)
         dlg.configure(bg="#ffffff")
         dlg.transient(self.root)
@@ -7919,8 +8357,8 @@ class OmegaBatchApp:
 
         try:
             dlg.update_idletasks()
-            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 270
-            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 155
+            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 280
+            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - (dlg_h // 2)
             dlg.geometry(f"+{x}+{y}")
         except Exception:
             pass
@@ -7939,9 +8377,11 @@ class OmegaBatchApp:
         f_body.pack(fill=tk.BOTH, expand=True)
 
         meta_txt = f"PO: {po}   |   Batch: {batch}"
+        if is_petani_api:
+            meta_txt += "   |   Sumber: API Petani App"
         tk.Label(f_body, text=meta_txt, font=("Segoe UI", 9, "bold"), fg="#475569", bg="#ffffff").pack(anchor="w", pady=(0, 8))
 
-        # 4 KPI Summary Cards: TOTAL, OK, NG, UNUSED
+        # 4 KPI Summary Cards: TOTAL, PASS, FAILED, UNUSED
         f_kpi = tk.Frame(f_body, bg="#ffffff")
         f_kpi.pack(fill=tk.X, pady=(0, 10))
 
@@ -7957,10 +8397,10 @@ class OmegaBatchApp:
         tk.Label(c_ok, text="PASS", font=("Segoe UI", 8, "bold"), fg="#15803d", bg="#f0fdf4").pack()
         tk.Label(c_ok, text=str(ok), font=("Segoe UI", 16, "bold"), fg="#16a34a", bg="#f0fdf4").pack()
 
-        # FAIL Card
+        # FAILED Card
         c_ng = tk.Frame(f_kpi, bg="#fef2f2", relief="flat", highlightthickness=1, highlightbackground="#fca5a5", padx=8, pady=6)
         c_ng.pack(side=tk.LEFT, expand=True, fill=tk.BOTH, padx=(2, 4))
-        tk.Label(c_ng, text="FAIL", font=("Segoe UI", 8, "bold"), fg="#b91c1c", bg="#fef2f2").pack()
+        tk.Label(c_ng, text="FAILED", font=("Segoe UI", 8, "bold"), fg="#b91c1c", bg="#fef2f2").pack()
         tk.Label(c_ng, text=str(ng), font=("Segoe UI", 16, "bold"), fg="#dc2626", bg="#fef2f2").pack()
 
         # UNUSED Card
@@ -7998,9 +8438,27 @@ class OmegaBatchApp:
         lbl_body = tk.Label(
             f_body, text=body_msg,
             font=("Segoe UI", 9), fg="#334155", bg="#ffffff",
-            justify="left", anchor="w", wraplength=490
+            justify="left", anchor="w", wraplength=510
         )
         lbl_body.pack(fill=tk.X, pady=(2, 4))
+
+        # Banner Status Sinkronisasi API Petani App (ver8.0)
+        petani_sync_state = {"failed_records": []}
+        btn_retry_petani = None
+        if is_petani_api:
+            f_petani_sync = tk.Frame(
+                f_body, bg="#fff7ed", relief="flat",
+                highlightthickness=1, highlightbackground="#fdba74", padx=10, pady=6
+            )
+            f_petani_sync.pack(fill=tk.X, pady=(6, 0))
+            lbl_petani_sync = tk.Label(
+                f_petani_sync,
+                text=f"API Petani App: Mengirim 0/{len(records)} hasil kupon...",
+                font=("Segoe UI", 8, "bold"), fg="#9a3412", bg="#fff7ed",
+                anchor="w", justify="left", wraplength=495
+            )
+            lbl_petani_sync.pack(fill=tk.X)
+            dlg.lbl_petani_sync = lbl_petani_sync
 
         # 3. Baris Tombol Aksi
         f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=12, highlightthickness=1, highlightbackground="#e2e8f0")
@@ -8038,7 +8496,69 @@ class OmegaBatchApp:
         btn_dl.pack(side=tk.LEFT, padx=(0, 6))
 
         btn_load = ttk.Button(f_btns, text=tr("btn_load_new_batch"), style="Toolbar.TButton", command=_do_load_new_batch)
-        btn_load.pack(side=tk.LEFT)
+        btn_load.pack(side=tk.LEFT, padx=(0, 6))
+
+        if is_petani_api:
+            def _run_petani_sync(target_recs):
+                if not target_recs:
+                    return
+                if btn_retry_petani and btn_retry_petani.winfo_exists():
+                    btn_retry_petani.config(state="disabled")
+                if dlg.winfo_exists():
+                    f_petani_sync.config(bg="#fff7ed", highlightbackground="#fdba74")
+                    lbl_petani_sync.config(
+                        text=f"API Petani App: Mengirim 0/{len(target_recs)} hasil kupon...",
+                        fg="#9a3412", bg="#fff7ed"
+                    )
+
+                def _on_prog(done_c, tot_c, ok_c, fail_c):
+                    if dlg.winfo_exists():
+                        lbl_petani_sync.config(
+                            text=f"API Petani App: Mengirim {done_c}/{tot_c} kupon (Berhasil: {ok_c}, Gagal: {fail_c})..."
+                        )
+
+                def _on_sync_done(sync_res):
+                    petani_sync_state["failed_records"] = list(sync_res.get("failed_records", []))
+                    if not dlg.winfo_exists():
+                        return
+                    tot_c = sync_res.get("total", 0)
+                    ok_new = sync_res.get("sent_ok", 0)
+                    dup_c = sync_res.get("duplicate", 0)
+                    f_cnt = sync_res.get("failed_count", 0)
+                    if f_cnt == 0:
+                        f_petani_sync.config(bg="#f0fdf4", highlightbackground="#86efac")
+                        lbl_petani_sync.config(
+                            text=f"API Petani App: {ok_new + dup_c}/{tot_c} kupon berhasil terkirim (OK: {ok_new}, Duplikat: {dup_c}).",
+                            fg="#15803d", bg="#f0fdf4"
+                        )
+                        if btn_retry_petani and btn_retry_petani.winfo_exists():
+                            btn_retry_petani.config(state="disabled")
+                    else:
+                        sample_err = sync_res.get("errors_sample", [])
+                        err_hint = f" ({sample_err[0]})" if sample_err else ""
+                        f_petani_sync.config(bg="#fef2f2", highlightbackground="#fca5a5")
+                        lbl_petani_sync.config(
+                            text=f"API Petani App: {ok_new + dup_c}/{tot_c} terkirim, {f_cnt} gagal{err_hint}",
+                            fg="#b91c1c", bg="#fef2f2"
+                        )
+                        if btn_retry_petani and btn_retry_petani.winfo_exists():
+                            btn_retry_petani.config(state="normal")
+
+                self._dispatch_petani_result_sync(target_recs, batch, on_progress=_on_prog, on_done=_on_sync_done)
+
+            btn_retry_petani = tk.Button(
+                f_btns,
+                text=tr("btn_retry_petani_sync"),
+                font=("Segoe UI", 8, "bold"),
+                bg="#ea580c", fg="#ffffff",
+                activebackground="#c2410c", activeforeground="#ffffff",
+                relief="flat", bd=0, padx=10, pady=5, cursor="hand2",
+                state="disabled",
+                command=lambda: _run_petani_sync(petani_sync_state["failed_records"] or records)
+            )
+            btn_retry_petani.pack(side=tk.LEFT, padx=(0, 6))
+            dlg.btn_retry_petani = btn_retry_petani
+            _run_petani_sync(records)
 
         btn_ok = ttk.Button(f_btns, text="OK", style="Primary.TButton", width=10, command=_do_close)
         btn_ok.pack(side=tk.RIGHT)
@@ -8056,7 +8576,7 @@ class OmegaBatchApp:
             self.log_msg(f"-> [AUTO-STOP RECOVERY] Terdeteksi sesi produksi terhenti mendadak (PO: {session.get('po')}, Batch: {session.get('batch')}). Mengeksekusi Auto-Stop...")
             res = self.data_manager.recover_interrupted_session(session)
             if res.get("success"):
-                self.log_msg(f"-> [AUTO-STOP RECOVERY] Sesi berhasil ditutup otomatis. PASS: {res.get('total_pass', res.get('total_ok'))}, FAIL: {res.get('total_fail', res.get('total_ng'))}, UNUSED: {res.get('total_unused')}. Laporan tersimpan di: {res.get('report_path')}")
+                self.log_msg(f"-> [AUTO-STOP RECOVERY] Sesi berhasil ditutup otomatis. PASS: {res.get('total_pass', res.get('total_ok'))}, FAILED: {res.get('total_failed', res.get('total_fail', res.get('total_ng')))}, UNUSED: {res.get('total_unused')}. Laporan tersimpan di: {res.get('report_path')}")
                 if hasattr(self, 'load_history_table'):
                     self.load_history_table()
                 if hasattr(self, 'refresh_upload_table'):
@@ -8072,18 +8592,21 @@ class OmegaBatchApp:
             self.log_msg(f"[RECOVERY ERROR] Gagal memulihkan sesi terhenti: {e}")
 
     def show_recovery_interrupted_dialog(self, res: dict):
-        """Menampilkan popup dialog resmi bahwa sesi produksi sebelumnya yang terhenti mendadak telah berhasil di-Auto-Stop (ver6.0)"""
+        """Menampilkan popup dialog resmi bahwa sesi produksi sebelumnya yang terhenti mendadak telah berhasil di-Auto-Stop (ver8.0)"""
         po = res.get('po', '-')
         batch = res.get('batch', '-')
         total = res.get('total_target', 0)
-        ok = res.get('total_ok', 0)
-        ng = res.get('total_ng', 0)
+        ok = res.get('total_pass', res.get('total_ok', 0))
+        ng = res.get('total_failed', res.get('total_fail', res.get('total_ng', 0)))
         unused = res.get('total_unused', 0)
         report_path = res.get('report_path', '')
+        is_petani_api = bool(res.get('is_petani_api', False))
+        records = list(res.get('records', []) or [])
 
         dlg = tk.Toplevel(self.root)
         dlg.title(tr("msg_recovery_dialog_title"))
-        dlg.geometry("540x340")
+        dlg_h = 410 if (is_petani_api and records) else 340
+        dlg.geometry(f"560x{dlg_h}")
         dlg.resizable(False, False)
         dlg.configure(bg="#ffffff")
         dlg.transient(self.root)
@@ -8094,8 +8617,8 @@ class OmegaBatchApp:
 
         try:
             dlg.update_idletasks()
-            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 270
-            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 170
+            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 280
+            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - (dlg_h // 2)
             dlg.geometry(f"+{x}+{y}")
         except Exception:
             pass
@@ -8108,8 +8631,11 @@ class OmegaBatchApp:
             font=("Segoe UI", 11, "bold"), fg="#ffffff", bg="#0f172a"
         )
         lbl_hdr.pack(anchor="w")
+        sub_meta = f"PO: {po}   |   Batch: {batch}   |   Total Target: {total}"
+        if is_petani_api:
+            sub_meta += "   |   API Petani App"
         lbl_subhdr = tk.Label(
-            f_hdr, text=f"PO: {po}   |   Batch: {batch}   |   Total Target: {total}",
+            f_hdr, text=sub_meta,
             font=("Segoe UI", 8), fg="#94a3b8", bg="#0f172a"
         )
         lbl_subhdr.pack(anchor="w", pady=(2, 0))
@@ -8122,7 +8648,7 @@ class OmegaBatchApp:
             f_body,
             text=tr("msg_recovery_desc"),
             font=("Segoe UI", 9), fg="#334155", bg="#ffffff",
-            justify="left", anchor="w", wraplength=500
+            justify="left", anchor="w", wraplength=510
         )
         lbl_desc.pack(fill=tk.X, pady=(0, 10))
 
@@ -8136,10 +8662,10 @@ class OmegaBatchApp:
         tk.Label(c_ok, text="TOTAL PASS", font=("Segoe UI", 8, "bold"), fg="#166534", bg="#f0fdf4").pack()
         tk.Label(c_ok, text=str(ok), font=("Segoe UI", 18, "bold"), fg="#16a34a", bg="#f0fdf4").pack()
 
-        # Card FAIL
+        # Card FAILED
         c_ng = tk.Frame(f_cards, bg="#fef2f2", padx=12, pady=8, highlightthickness=1, highlightbackground="#fecaca")
         c_ng.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=3)
-        tk.Label(c_ng, text="TOTAL FAIL", font=("Segoe UI", 8, "bold"), fg="#991b1b", bg="#fef2f2").pack()
+        tk.Label(c_ng, text="TOTAL FAILED", font=("Segoe UI", 8, "bold"), fg="#991b1b", bg="#fef2f2").pack()
         tk.Label(c_ng, text=str(ng), font=("Segoe UI", 18, "bold"), fg="#dc2626", bg="#fef2f2").pack()
 
         # Card UNUSED
@@ -8151,9 +8677,26 @@ class OmegaBatchApp:
         lbl_saved = tk.Label(
             f_body, text=tr("msg_recovery_saved"),
             font=("Segoe UI", 8, "italic"), fg="#64748b", bg="#ffffff",
-            justify="left", anchor="w", wraplength=500
+            justify="left", anchor="w", wraplength=510
         )
         lbl_saved.pack(fill=tk.X, pady=(2, 0))
+
+        petani_sync_state = {"failed_records": []}
+        btn_retry_petani = None
+        if is_petani_api and records:
+            f_petani_sync = tk.Frame(
+                f_body, bg="#fff7ed", relief="flat",
+                highlightthickness=1, highlightbackground="#fdba74", padx=10, pady=6
+            )
+            f_petani_sync.pack(fill=tk.X, pady=(8, 0))
+            lbl_petani_sync = tk.Label(
+                f_petani_sync,
+                text=f"API Petani App: Mengirim 0/{len(records)} hasil kupon...",
+                font=("Segoe UI", 8, "bold"), fg="#9a3412", bg="#fff7ed",
+                anchor="w", justify="left", wraplength=495
+            )
+            lbl_petani_sync.pack(fill=tk.X)
+            dlg.lbl_petani_sync = lbl_petani_sync
 
         # 3. Baris Tombol Aksi
         f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=10, highlightthickness=1, highlightbackground="#e2e8f0")
@@ -8187,7 +8730,69 @@ class OmegaBatchApp:
             font=("Segoe UI", 9, "bold"), fg="#ffffff", bg="#0284c7", activebackground="#0369a1", activeforeground="#ffffff",
             relief="flat", padx=14, pady=5, cursor="hand2", command=_do_open_excel
         )
-        btn_open.pack(side=tk.LEFT)
+        btn_open.pack(side=tk.LEFT, padx=(0, 6))
+
+        if is_petani_api and records:
+            def _run_rec_petani_sync(target_recs):
+                if not target_recs:
+                    return
+                if btn_retry_petani and btn_retry_petani.winfo_exists():
+                    btn_retry_petani.config(state="disabled")
+                if dlg.winfo_exists():
+                    f_petani_sync.config(bg="#fff7ed", highlightbackground="#fdba74")
+                    lbl_petani_sync.config(
+                        text=f"API Petani App: Mengirim 0/{len(target_recs)} hasil kupon...",
+                        fg="#9a3412", bg="#fff7ed"
+                    )
+
+                def _on_prog(done_c, tot_c, ok_c, fail_c):
+                    if dlg.winfo_exists():
+                        lbl_petani_sync.config(
+                            text=f"API Petani App: Mengirim {done_c}/{tot_c} kupon (Berhasil: {ok_c}, Gagal: {fail_c})..."
+                        )
+
+                def _on_sync_done(sync_res):
+                    petani_sync_state["failed_records"] = list(sync_res.get("failed_records", []))
+                    if not dlg.winfo_exists():
+                        return
+                    tot_c = sync_res.get("total", 0)
+                    ok_new = sync_res.get("sent_ok", 0)
+                    dup_c = sync_res.get("duplicate", 0)
+                    f_cnt = sync_res.get("failed_count", 0)
+                    if f_cnt == 0:
+                        f_petani_sync.config(bg="#f0fdf4", highlightbackground="#86efac")
+                        lbl_petani_sync.config(
+                            text=f"API Petani App: {ok_new + dup_c}/{tot_c} kupon berhasil terkirim (OK: {ok_new}, Duplikat: {dup_c}).",
+                            fg="#15803d", bg="#f0fdf4"
+                        )
+                        if btn_retry_petani and btn_retry_petani.winfo_exists():
+                            btn_retry_petani.config(state="disabled")
+                    else:
+                        sample_err = sync_res.get("errors_sample", [])
+                        err_hint = f" ({sample_err[0]})" if sample_err else ""
+                        f_petani_sync.config(bg="#fef2f2", highlightbackground="#fca5a5")
+                        lbl_petani_sync.config(
+                            text=f"API Petani App: {ok_new + dup_c}/{tot_c} terkirim, {f_cnt} gagal{err_hint}",
+                            fg="#b91c1c", bg="#fef2f2"
+                        )
+                        if btn_retry_petani and btn_retry_petani.winfo_exists():
+                            btn_retry_petani.config(state="normal")
+
+                self._dispatch_petani_result_sync(target_recs, batch, on_progress=_on_prog, on_done=_on_sync_done)
+
+            btn_retry_petani = tk.Button(
+                f_btns,
+                text=tr("btn_retry_petani_sync"),
+                font=("Segoe UI", 8, "bold"),
+                bg="#ea580c", fg="#ffffff",
+                activebackground="#c2410c", activeforeground="#ffffff",
+                relief="flat", bd=0, padx=10, pady=5, cursor="hand2",
+                state="disabled",
+                command=lambda: _run_rec_petani_sync(petani_sync_state["failed_records"] or records)
+            )
+            btn_retry_petani.pack(side=tk.LEFT, padx=(0, 6))
+            dlg.btn_retry_petani = btn_retry_petani
+            _run_rec_petani_sync(records)
 
         btn_close = tk.Button(
             f_btns, text="Mengerti / Tutup",
@@ -8208,6 +8813,7 @@ class OmegaBatchApp:
         self.current_work_order_id = ""
         self.selected_po = ""
         self.selected_batch = ""
+        self.current_batch_is_petani_api = False
         self.total_load_data = 0
         self.total_valid_print_data = 0
         self.expected_total_judgments = 0
@@ -9869,6 +10475,7 @@ class OmegaBatchApp:
             if hasattr(self, 'lbl_upload_hdr'): self.lbl_upload_hdr.config(text=tr("lbl_upload_title"))
             if hasattr(self, 'lbl_upload_sub'): self.lbl_upload_sub.config(text=tr("lbl_upload_sub"))
             if hasattr(self, 'btn_upload_files'): self.btn_upload_files.config(text=tr("btn_select_files"))
+            if hasattr(self, 'btn_upload_petani_api'): self.btn_upload_petani_api.config(text=tr("btn_upload_petani_api"))
             if hasattr(self, 'btn_upload_folder'): self.btn_upload_folder.config(text=tr("btn_choose_folder"))
             if hasattr(self, 'btn_upload_template'): self.btn_upload_template.config(text=tr("btn_download_template"))
             if hasattr(self, 'btn_rejected_history'): self.btn_rejected_history.config(text=tr("btn_rejected_history"))
@@ -9884,9 +10491,11 @@ class OmegaBatchApp:
             all_txt = "ALL" if i18n.get_lang() == "en" else "SEMUA"
             if hasattr(self, 'cb_upload_filter_status'):
                 cur_st = self.cb_upload_filter_status.get()
-                self.cb_upload_filter_status['values'] = [all_txt, "READY", "PASS", "FAIL", "UNUSED"]
+                self.cb_upload_filter_status['values'] = [all_txt, "READY", "PASS", "FAILED", "UNUSED"]
                 if cur_st in ("SEMUA", "ALL"):
                     self.cb_upload_filter_status.set(all_txt)
+                elif cur_st == "FAIL":
+                    self.cb_upload_filter_status.set("FAILED")
             self.populate_upload_filter_combos()
 
             if hasattr(self, 'tree_master'):
@@ -10034,6 +10643,15 @@ class OmegaBatchApp:
                 for lbl_t, lbl_d, t_key, d_key in self.do_label_pairs:
                     lbl_t.config(text=tr(t_key))
                     lbl_d.config(text=f" — {tr(d_key)}")
+
+            if hasattr(self, 'petani_api_frame'): self.petani_api_frame.config(text=tr("conn_petani_api_group"))
+            if hasattr(self, 'lbl_petani_base_url'): self.lbl_petani_base_url.config(text=tr("lbl_petani_base_url"))
+            if hasattr(self, 'lbl_petani_key'): self.lbl_petani_key.config(text=tr("lbl_petani_key"))
+            if hasattr(self, 'lbl_petani_secret'): self.lbl_petani_secret.config(text=tr("lbl_petani_secret"))
+            if hasattr(self, 'btn_petani_sec_vis'):
+                self.btn_petani_sec_vis.config(text=tr("btn_hide_key") if self.var_show_petani_secret.get() else tr("btn_show_key"))
+            if hasattr(self, 'btn_test_petani_api'): self.btn_test_petani_api.config(text=tr("btn_test_petani_api"))
+            if hasattr(self, 'btn_save_petani_api'): self.btn_save_petani_api.config(text=tr("btn_save_cfg"))
 
             if hasattr(self, 'api_frame'): self.api_frame.config(text=tr("conn_api_group"))
             if hasattr(self, 'chk_api_enable'): self.chk_api_enable.config(text=tr("chk_api_enable"))

@@ -22,19 +22,19 @@ class TestPassFailTerminologyI18n(unittest.TestCase):
             for lang in ("id", "en"):
                 i18n.i18n.set_lang(lang)
                 self.assertEqual(i18n.tr("lbl_total_ok"), "TOTAL PASS")
-                self.assertEqual(i18n.tr("lbl_total_ng"), "TOTAL FAIL")
+                self.assertEqual(i18n.tr("lbl_total_ng"), "TOTAL FAILED")
                 self.assertEqual(i18n.tr("btn_filter_ok"), "PASS")
-                self.assertEqual(i18n.tr("btn_filter_ng"), "FAIL")
+                self.assertEqual(i18n.tr("btn_filter_ng"), "FAILED")
                 self.assertEqual(i18n.tr("btn_judge_ok"), "JUDGE PASS")
-                self.assertEqual(i18n.tr("btn_judge_ng"), "JUDGE FAIL")
+                self.assertEqual(i18n.tr("btn_judge_ng"), "JUDGE FAILED")
                 self.assertEqual(i18n.tr("st_qc_ok"), "QC PASS")
-                self.assertEqual(i18n.tr("st_qc_ng"), "QC FAIL")
+                self.assertEqual(i18n.tr("st_qc_ng"), "QC FAILED")
                 self.assertEqual(i18n.tr("hcol_total_ok"), "Total PASS")
-                self.assertEqual(i18n.tr("hcol_total_ng"), "Total FAIL")
-                self.assertEqual(i18n.tr("card_last_ng"), "Last FAIL Capture")
-                self.assertEqual(i18n.tr("do0_title"), "FAIL Signal")
+                self.assertEqual(i18n.tr("hcol_total_ng"), "Total FAILED")
+                self.assertEqual(i18n.tr("card_last_ng"), "Last FAILED Capture")
+                self.assertEqual(i18n.tr("do0_title"), "FAILED Signal")
                 self.assertIn("PASS", i18n.tr("lbl_batch_stat_ok", count=5))
-                self.assertIn("FAIL", i18n.tr("lbl_batch_stat_ng", count=2))
+                self.assertIn("FAILED", i18n.tr("lbl_batch_stat_ng", count=2))
                 self.assertIn("UNUSED", i18n.tr("lbl_batch_stat_unused", count=1))
         finally:
             i18n.i18n.set_lang(orig_lang)
@@ -70,22 +70,22 @@ class TestPassFailDataManagerAndReports(unittest.TestCase):
         # Cek ringkasan di Excel (row 4 adalah header summary)
         df_xl_sum = pd.read_excel(path, skiprows=4, nrows=1)
         self.assertIn("Total PASS", df_xl_sum.columns)
-        self.assertIn("Total FAIL", df_xl_sum.columns)
+        self.assertIn("Total FAILED", df_xl_sum.columns)
         self.assertIn("Total Unused", df_xl_sum.columns)
         self.assertNotIn("Total OK", df_xl_sum.columns)
         self.assertNotIn("Total NG", df_xl_sum.columns)
         self.assertEqual(int(df_xl_sum["Total PASS"].iloc[0]), 2)
-        self.assertEqual(int(df_xl_sum["Total FAIL"].iloc[0]), 2)
+        self.assertEqual(int(df_xl_sum["Total FAILED"].iloc[0]), 2)
         self.assertEqual(int(df_xl_sum["Total Unused"].iloc[0]), 1)
 
         # Cek history_summary_log.csv
         df_csv = pd.read_csv(self.dm.history_log_file)
         self.assertIn("Total_PASS", df_csv.columns)
-        self.assertIn("Total_FAIL", df_csv.columns)
+        self.assertIn("Total_FAILED", df_csv.columns)
         self.assertNotIn("Total_OK", df_csv.columns)
         self.assertNotIn("Total_NG", df_csv.columns)
         self.assertEqual(int(df_csv["Total_PASS"].iloc[0]), 2)
-        self.assertEqual(int(df_csv["Total_FAIL"].iloc[0]), 2)
+        self.assertEqual(int(df_csv["Total_FAILED"].iloc[0]), 2)
 
     def test_02_migrates_legacy_total_ok_total_ng_csv_seamlessly(self):
         legacy_df = pd.DataFrame([{
@@ -106,19 +106,19 @@ class TestPassFailDataManagerAndReports(unittest.TestCase):
 
         df_loaded = self.dm.get_filtered_history("last_20")
         self.assertIn("Total_PASS", df_loaded.columns)
-        self.assertIn("Total_FAIL", df_loaded.columns)
+        self.assertIn("Total_FAILED", df_loaded.columns)
         self.assertEqual(int(df_loaded["Total_PASS"].iloc[0]), 7)
-        self.assertEqual(int(df_loaded["Total_FAIL"].iloc[0]), 2)
+        self.assertEqual(int(df_loaded["Total_FAILED"].iloc[0]), 2)
 
-        # Ekspor summary CSV harus memakai header Total_PASS & Total_FAIL
+        # Ekspor summary CSV harus memakai header Total_PASS & Total_FAILED
         out_csv = os.path.join(self.tmpdir.name, "summary_export.csv")
         self.assertTrue(self.dm.export_summary_csv(out_csv))
         df_exp = pd.read_csv(out_csv)
         self.assertIn("Total_PASS", df_exp.columns)
-        self.assertIn("Total_FAIL", df_exp.columns)
+        self.assertIn("Total_FAILED", df_exp.columns)
         self.assertNotIn("Total_OK", df_exp.columns)
         self.assertEqual(int(df_exp["Total_PASS"].iloc[0]), 7)
-        self.assertEqual(int(df_exp["Total_FAIL"].iloc[0]), 2)
+        self.assertEqual(int(df_exp["Total_FAILED"].iloc[0]), 2)
 
 
 class TestPassFailWebAnalytics(unittest.TestCase):
@@ -153,11 +153,11 @@ class TestPassFailWebAnalytics(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
         self.assertIn("TOTAL PASS", html)
-        self.assertIn("TOTAL FAIL", html)
+        self.assertIn("TOTAL FAILED", html)
         self.assertIn("Total PASS", html)
-        self.assertIn("Total FAIL", html)
+        self.assertIn("Total FAILED", html)
         self.assertIn("PASS</span>", html)
-        self.assertIn("FAIL</span>", html)
+        self.assertIn("FAILED</span>", html)
         self.assertNotIn("TOTAL PASSED (OK)", html)
         self.assertNotIn("TOTAL REJECTED (NG)", html)
         self.assertNotIn("Total OK", html)
@@ -169,14 +169,14 @@ class TestPassFailWebAnalytics(unittest.TestCase):
         data = resp.get_json()
         self.assertEqual(len(data), 1)
         self.assertEqual(data[0]["Total_PASS"], 8)
-        self.assertEqual(data[0]["Total_FAIL"], 2)
+        self.assertEqual(data[0]["Total_FAILED"], 2)
         self.assertNotIn("Total_OK", data[0])
         self.assertNotIn("Total_NG", data[0])
 
         csv_resp = self.client.get("/api/v1/export-raw-csv")
         self.assertEqual(csv_resp.status_code, 200)
         csv_text = csv_resp.get_data(as_text=True)
-        self.assertIn("Total_PASS,Total_FAIL,Total_Unused", csv_text)
+        self.assertIn("Total_PASS,Total_FAILED,Total_Unused", csv_text)
         self.assertNotIn("Total_OK", csv_text)
 
 
@@ -224,13 +224,13 @@ class TestPassFailAppGUI(unittest.TestCase):
 
         self.assertEqual(self.app.history_records[0]["Status"], "PASS")
         self.assertEqual(self.app.history_records[0]["Scanner 1"], "PASS")
-        self.assertEqual(self.app.history_records[1]["Status"], "FAIL")
-        self.assertEqual(self.app.history_records[1]["Scanner 1"], "FAIL")
+        self.assertEqual(self.app.history_records[1]["Status"], "FAILED")
+        self.assertEqual(self.app.history_records[1]["Scanner 1"], "FAILED")
 
-        # Filter PASS & FAIL
+        # Filter PASS & FAILED
         self.app.set_table_filter("PASS")
         self.assertEqual(len(self.app.tree.get_children()), 1)
-        self.app.set_table_filter("FAIL")
+        self.app.set_table_filter("FAILED")
         self.assertEqual(len(self.app.tree.get_children()), 1)
         self.app.set_table_filter("SEMUA")
         self.assertEqual(len(self.app.tree.get_children()), 2)
@@ -244,7 +244,7 @@ class TestPassFailAppGUI(unittest.TestCase):
         vals = list(self.app.cb_upload_filter_status["values"])
         self.assertIn("READY", vals)
         self.assertIn("PASS", vals)
-        self.assertIn("FAIL", vals)
+        self.assertIn("FAILED", vals)
         self.assertIn("UNUSED", vals)
         self.assertNotIn("OK", vals)
         self.assertNotIn("NG", vals)

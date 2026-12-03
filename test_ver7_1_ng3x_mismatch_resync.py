@@ -262,8 +262,8 @@ class TestVer71NG3xMismatchResync(unittest.TestCase):
         self._seed_8_items()
         self.app.waiting_queue = collections.deque(["batch_1", "batch_2", "batch_3"])
 
-        self.assertEqual(self.app.btn_judge_ng.cget("text"), "FAIL (NO READ)")
-        self.assertEqual(self.app.btn_judge_ng_mismatch.cget("text"), "FAIL (MISMATCH)")
+        self.assertEqual(self.app.btn_judge_ng.cget("text"), "FAILED (NO READ)")
+        self.assertEqual(self.app.btn_judge_ng_mismatch.cget("text"), "FAILED (MISMATCH)")
 
         with patch.object(self.app, "schedule_box_rejection"), \
              patch.object(self.app, "trigger_ng_capture_update"):

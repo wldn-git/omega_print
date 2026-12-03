@@ -23,22 +23,24 @@ class AnalyticsServer:
 
     @staticmethod
     def _normalize_history_df(df):
-        """Normalisasi kolom Total_OK/Total_NG lama menjadi Total_PASS/Total_FAIL agar kompatibel penuh."""
+        """Normalisasi kolom Total_OK/Total_NG/Total_FAIL lama menjadi Total_PASS/Total_FAILED agar kompatibel penuh."""
         if df is None or df.empty:
             return df
         df = df.copy()
         tot_p = pd.to_numeric(df.get("Total_Print", 0), errors="coerce").fillna(0)
         tot_d = pd.to_numeric(df.get("Total_Data", 0), errors="coerce").fillna(0)
 
-        s_fail = pd.to_numeric(df["Total_FAIL"], errors="coerce") if "Total_FAIL" in df.columns else pd.Series([float("nan")] * len(df), index=df.index)
+        s_fail = pd.to_numeric(df["Total_FAILED"], errors="coerce") if "Total_FAILED" in df.columns else pd.Series([float("nan")] * len(df), index=df.index)
+        if "Total_FAIL" in df.columns:
+            s_fail = s_fail.fillna(pd.to_numeric(df["Total_FAIL"], errors="coerce"))
         if "Total_NG" in df.columns:
             s_fail = s_fail.fillna(pd.to_numeric(df["Total_NG"], errors="coerce"))
-        df["Total_FAIL"] = s_fail.fillna(0).astype(int)
+        df["Total_FAILED"] = s_fail.fillna(0).astype(int)
 
         s_pass = pd.to_numeric(df["Total_PASS"], errors="coerce") if "Total_PASS" in df.columns else pd.Series([float("nan")] * len(df), index=df.index)
         if "Total_OK" in df.columns:
             s_pass = s_pass.fillna(pd.to_numeric(df["Total_OK"], errors="coerce"))
-        fallback_pass = (tot_p - df["Total_FAIL"]).apply(lambda v: max(0, int(v)))
+        fallback_pass = (tot_p - df["Total_FAILED"]).apply(lambda v: max(0, int(v)))
         df["Total_PASS"] = s_pass.fillna(fallback_pass).astype(int)
 
         if "Total_Unused" not in df.columns or df["Total_Unused"].isna().any():
@@ -46,13 +48,13 @@ class AnalyticsServer:
             fallback_un = (tot_d - tot_p).apply(lambda v: max(0, int(v)))
             df["Total_Unused"] = s_un.fillna(fallback_un).astype(int)
 
-        for legacy_col in ("Total_OK", "Total_NG", "NG_Level"):
+        for legacy_col in ("Total_OK", "Total_NG", "Total_FAIL", "NG_Level"):
             if legacy_col in df.columns:
                 df = df.drop(columns=[legacy_col])
 
         preferred = [
             "Waktu_Mulai", "Waktu_Selesai", "Durasi", "Source", "PO", "Batch",
-            "Total_Data", "Total_Print", "Total_PASS", "Total_FAIL", "Total_Unused", "Report_File"
+            "Total_Data", "Total_Print", "Total_PASS", "Total_FAILED", "Total_Unused", "Report_File"
         ]
         ordered = [c for c in preferred if c in df.columns] + [c for c in df.columns if c not in preferred]
         return df[ordered]
@@ -89,7 +91,7 @@ class AnalyticsServer:
                 end_date = request.args.get('end_date')
 
                 if not os.path.exists(self.history_log_file):
-                    csv_content = "Waktu_Mulai,Waktu_Selesai,Durasi,Source,PO,Batch,Total_Data,Total_Print,Total_PASS,Total_FAIL,Total_Unused,Report_File\n"
+                    csv_content = "Waktu_Mulai,Waktu_Selesai,Durasi,Source,PO,Batch,Total_Data,Total_Print,Total_PASS,Total_FAILED,Total_Unused,Report_File\n"
                     return Response(
                         csv_content,
                         mimetype="text/csv; charset=utf-8",
@@ -1147,7 +1149,7 @@ class AnalyticsServer:
                                 <div class="counter-card-num" id="countOk">0</div>
                             </div>
                             <div class="counter-card counter-card-ng">
-                                <div class="counter-card-title" id="i18n_totNg">TOTAL FAIL</div>
+                                <div class="counter-card-title" id="i18n_totNg">TOTAL FAILED</div>
                                 <div class="counter-card-num" id="countNg">0</div>
                             </div>
                         </div>
@@ -1188,7 +1190,7 @@ class AnalyticsServer:
                         <div id="total_volume" class="kpi-val" style="color: #0284c7;">-</div>
                     </div>
                     <div class="kpi-card">
-                        <div class="kpi-label" id="i18n_kpiNg">Rata-Rata Tingkat FAIL</div>
+                        <div class="kpi-label" id="i18n_kpiNg">Rata-Rata Tingkat FAILED</div>
                         <div id="avg_ng" class="kpi-val" style="color: #dc2626;">-</div>
                     </div>
                     <div class="kpi-card">
@@ -1232,7 +1234,7 @@ class AnalyticsServer:
                                     <th id="i18n_thTot">Total Data</th>
                                     <th id="i18n_thPrt">Total Cetak</th>
                                     <th id="i18n_thTotOk">Total PASS</th>
-                                    <th id="i18n_thTotNg">Total FAIL</th>
+                                    <th id="i18n_thTotNg">Total FAILED</th>
                                     <th id="i18n_thUnused">Unused</th>
                                 </tr>
                             </thead>
@@ -1297,7 +1299,7 @@ class AnalyticsServer:
                 boxDone: "Kardus Selesai",
                 lblRem: "Sisa:",
                 totOk: "TOTAL PASS",
-                totNg: "TOTAL FAIL",
+                totNg: "TOTAL FAILED",
                 convQueue: "Antrean Konveyor",
                 inTransitFmt: "Dalam Lintasan: {n} Kardus",
                 nodeHead: "Kepala Cetak",
@@ -1312,7 +1314,7 @@ class AnalyticsServer:
                 lblDateTo: "s/d",
                 btnApplyCustom: "Terapkan Filter",
                 kpiVol: "Total Volume Cetak",
-                kpiNg: "Rata-Rata Tingkat FAIL",
+                kpiNg: "Rata-Rata Tingkat FAILED",
                 kpiBatch: "Total Batch Selesai",
                 chartPieTitle: "Distribusi 5 Produk Teratas",
                 tblHeader: "Riwayat Batch Produksi Terkini",
@@ -1322,7 +1324,7 @@ class AnalyticsServer:
                 thSrc: "File Sumber",
                 thTot: "Total Data",
                 thPrt: "Total Cetak",
-                thTotNg: "Total FAIL",
+                thTotNg: "Total FAILED",
                 thTotOk: "Total PASS",
                 thUnused: "Unused",
                 thReprint: "Unused",
@@ -1339,11 +1341,11 @@ class AnalyticsServer:
                 volLabel: "Volume Cetak",
                 labelTotalData: "Total Data",
                 labelTotalOk: "Total PASS",
-                labelTotalNg: "Total FAIL",
+                labelTotalNg: "Total FAILED",
                 labelTotalUnused: "Total Unused",
                 emptyHist: "Belum ada riwayat batch produksi tercatat.",
                 emptyRange: "Tidak ada riwayat batch produksi pada rentang tanggal ini.",
-                ngSuffix: "FAIL"
+                ngSuffix: "FAILED"
             },
             en: {
                 navTitle: "OMEGA MX PRODUCTION ANALYTICS",
@@ -1383,7 +1385,7 @@ class AnalyticsServer:
                 boxDone: "Boxes Completed",
                 lblRem: "Rem:",
                 totOk: "TOTAL PASS",
-                totNg: "TOTAL FAIL",
+                totNg: "TOTAL FAILED",
                 convQueue: "Conveyor Queue",
                 inTransitFmt: "In Transit: {n} Boxes",
                 nodeHead: "Print Head",
@@ -1398,7 +1400,7 @@ class AnalyticsServer:
                 lblDateTo: "to",
                 btnApplyCustom: "Apply Filter",
                 kpiVol: "Total Print Volume",
-                kpiNg: "Average FAIL Rate",
+                kpiNg: "Average FAILED Rate",
                 kpiBatch: "Total Completed Batches",
                 chartPieTitle: "Top 5 Products Distribution",
                 tblHeader: "Recent Production Batch History",
@@ -1408,7 +1410,7 @@ class AnalyticsServer:
                 thSrc: "Source File",
                 thTot: "Total Data",
                 thPrt: "Total Print",
-                thTotNg: "Total FAIL",
+                thTotNg: "Total FAILED",
                 thTotOk: "Total PASS",
                 thUnused: "Unused",
                 thReprint: "Unused",
@@ -1425,11 +1427,11 @@ class AnalyticsServer:
                 volLabel: "Print Volume",
                 labelTotalData: "Total Data",
                 labelTotalOk: "Total PASS",
-                labelTotalNg: "Total FAIL",
+                labelTotalNg: "Total FAILED",
                 labelTotalUnused: "Total Unused",
                 emptyHist: "No production batch history recorded yet.",
                 emptyRange: "No production batch history in this date range.",
-                ngSuffix: "FAIL"
+                ngSuffix: "FAILED"
             }
         };
 
@@ -1850,7 +1852,9 @@ class AnalyticsServer:
 
             // Update KPI Kumulatif
             const getRowFail = (i) => {
-                const raw = (i.Total_FAIL !== undefined && i.Total_FAIL !== "") ? i.Total_FAIL : i.Total_NG;
+                const raw = (i.Total_FAILED !== undefined && i.Total_FAILED !== "")
+                    ? i.Total_FAILED
+                    : ((i.Total_FAIL !== undefined && i.Total_FAIL !== "") ? i.Total_FAIL : i.Total_NG);
                 return parseInt(raw) || 0;
             };
             const getRowPass = (i) => {
@@ -2038,8 +2042,8 @@ class AnalyticsServer:
 
                     const totOkBadge = `<span class="tag-ok-clean">${totOkVal} PASS</span>`;
                     const totNgBadge = totNgVal > 0 
-                        ? `<span class="tag-ng-clean">${totNgVal} FAIL</span>` 
-                        : `<span class="tag-ok-clean">0 FAIL</span>`;
+                        ? `<span class="tag-ng-clean">${totNgVal} FAILED</span>` 
+                        : `<span class="tag-ok-clean">0 FAILED</span>`;
                     const unusedBadge = unusedVal > 0
                         ? `<span class="tag-reprint-clean">${unusedVal}</span>`
                         : `<span class="tag-zero-clean">0</span>`;
