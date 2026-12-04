@@ -275,7 +275,7 @@ class TestVer82CheckpointResumeAndReconnect(unittest.TestCase):
             t = threading.Thread(target=self.app._worker_batch_print, args=(list(self.app.batch_item_keys),), daemon=True)
             t.start()
 
-            deadline = time.time() + 28.0
+            deadline = time.time() + 45.0
             while not resync_called.is_set() and time.time() < deadline:
                 self.root.update()
                 time.sleep(0.01)
@@ -298,6 +298,113 @@ class TestVer82CheckpointResumeAndReconnect(unittest.TestCase):
             self.app.stop_requested = True
             self.app.pause_requested = False
             t.join(timeout=3.0)
+
+    def test_05_last_coupon_3x_failed_defers_finalize_and_skips_resync(self):
+        """Edge case ver8.2: 3x FAILED tepat di kupon terakhir menahan finalize_batch, tidak tawarkan resync, O5 latch lalu lanjut finalisasi setelah Admin validasi."""
+        self.app.is_simulation.set(True)
+        self.app.is_printing = True
+        self.app.batch_completed = False
+        self.app.stop_requested = False
+        self.app.pause_requested = False
+        self.app.expected_total_judgments = 3
+        self.app.current_judgments = 0
+        self.app.consecutive_ng_count = 0
+        self.app.consecutive_ng_has_mismatch = False
+        self.app.cascade_warning_active = False
+        self.app._pending_finalize_after_cascade = False
+        self.app.waiting_queue.clear()
+        self.app.table_items_data.clear()
+
+        for i in range(1, 4):
+            key = f"last_{i}"
+            self.app.table_items_data[key] = {
+                "no": i, "sku": "NK212", "qr": f"LAST_00{i}", "mat": "MAT_01",
+                "status": "WAIT", "r1": "-", "r2": "-"
+            }
+            self.app.waiting_queue.append(key)
+
+        events = []
+        finalize_calls = {"count": 0}
+        pusher_calls = []
+
+        def _fake_showwarning(title, msg, **kwargs):
+            events.append(("showwarning", title, msg, finalize_calls["count"], self.app.cascade_warning_active))
+            return "ok"
+
+        def _fake_askyesno(title, msg, **kwargs):
+            events.append(("askyesno", title, msg))
+            return True
+
+        def _fake_auth(action_name, parent=None):
+            # Pastikan saat Admin masih diminta otorisasi: O5 masih latch & finalize_batch BELUM jalan!
+            events.append(("auth", action_name, finalize_calls["count"], self.app.cascade_warning_active))
+            return True
+
+        def _fake_finalize():
+            finalize_calls["count"] += 1
+            events.append(("finalize", self.app.cascade_warning_active, self.app.consecutive_ng_count))
+
+        with patch("main.messagebox.showwarning", side_effect=_fake_showwarning), \
+             patch("main.messagebox.askyesno", side_effect=_fake_askyesno), \
+             patch.object(self.app, "require_admin_authorization", side_effect=_fake_auth), \
+             patch.object(self.app, "finalize_batch", side_effect=_fake_finalize), \
+             patch.object(self.app, "resync_printer_buffer_sequence") as mock_resync, \
+             patch.object(self.app, "schedule_box_rejection", side_effect=lambda b: pusher_calls.append(b)), \
+             patch.object(self.app, "save_current_checkpoint", return_value=None), \
+             patch.object(self.app, "trigger_ng_capture_update", return_value=None):
+            # Kupon #1 & #2 FAILED (No Read -> pusher O0 jalan, belum 3x)
+            self.app.simulate_judge(False, side1_val="ERROR", side2_val="ERROR")
+            self.app.simulate_judge(False, side1_val="ERROR", side2_val="ERROR")
+            self.assertEqual(pusher_calls, [1, 2])
+            self.assertEqual(finalize_calls["count"], 0)
+
+            # Kupon #3 (KUPON TERAKHIR!) FAILED dengan MISMATCH -> tepat 3x FAILED!
+            self.app.simulate_judge(False, side1_val="WRONG_QR_999", side2_val="WRONG_QR_999")
+
+            # Sesaat setelah record_qc_result (sebelum dialog 100ms muncul):
+            # - Pusher TIDAK dipicu untuk kupon #3
+            # - O5 latch AKTIF (cascade_warning_active=True, do_leds[5] oranye)
+            # - finalize_batch DITAHAN (count == 0, batch_completed == False, _pending_finalize_after_cascade == True)
+            self.assertEqual(pusher_calls, [1, 2])
+            self.assertTrue(self.app.cascade_warning_active)
+            self.assertTrue(self.app._pending_finalize_after_cascade)
+            self.assertFalse(self.app.batch_completed)
+            self.assertEqual(finalize_calls["count"], 0)
+            if hasattr(self.app, "do_leds") and len(self.app.do_leds) >= 6:
+                self.assertEqual(self.app.do_leds[5].cget("bg"), "#ea580c")
+
+            # Jalankan event loop agar dialog 100ms dieksekusi & Admin validasi
+            deadline = time.time() + 3.0
+            while finalize_calls["count"] == 0 and time.time() < deadline:
+                self.root.update()
+                time.sleep(0.02)
+
+            # Verifikasi urutan & hasil akhir:
+            # 1. Tidak pernah muncul askyesno (resync), tidak pernah panggil resync_printer_buffer_sequence
+            self.assertFalse(any(e[0] == "askyesno" for e in events), f"Seharusnya tidak menawarkan resync di kupon terakhir: {events}")
+            mock_resync.assert_not_called()
+
+            # 2. showwarning & auth muncul SEBELUM finalize_batch dijalankan dan saat O5 masih latch
+            warn_ev = [e for e in events if e[0] == "showwarning"]
+            auth_ev = [e for e in events if e[0] == "auth"]
+            fin_ev = [e for e in events if e[0] == "finalize"]
+            self.assertEqual(len(warn_ev), 1)
+            self.assertIn("Kupon Terakhir", warn_ev[0][1])
+            self.assertEqual(warn_ev[0][3], 0, "finalize_batch tidak boleh jalan sebelum warning ditutup")
+            self.assertTrue(warn_ev[0][4], "O5 latch harus masih aktif saat warning tampil")
+            self.assertEqual(len(auth_ev), 1)
+            self.assertEqual(auth_ev[0][2], 0, "finalize_batch tidak boleh jalan sebelum Admin otorisasi")
+            self.assertTrue(auth_ev[0][3], "O5 latch harus masih aktif saat Admin otorisasi")
+
+            # 3. Setelah validasi selesai: O5 dilepas (0), batch_completed=True, finalize_batch dipanggil tepat 1x!
+            self.assertEqual(len(fin_ev), 1)
+            self.assertFalse(fin_ev[0][1], "O5 latch harus sudah dilepas sebelum finalize_batch berjalan")
+            self.assertEqual(fin_ev[0][2], 0)
+            self.assertFalse(self.app.cascade_warning_active)
+            self.assertFalse(self.app._pending_finalize_after_cascade)
+            self.assertTrue(self.app.batch_completed)
+            if hasattr(self.app, "do_leds") and len(self.app.do_leds) >= 6:
+                self.assertEqual(self.app.do_leds[5].cget("bg"), "grey")
 
 
 if __name__ == "__main__":

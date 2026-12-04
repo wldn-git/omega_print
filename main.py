@@ -415,6 +415,7 @@ class OmegaBatchApp:
         self.consecutive_ng_count = 0
         self.consecutive_ng_has_mismatch = False
         self.cascade_warning_active = False 
+        self._pending_finalize_after_cascade = False
         self.is_resyncing_printer = False
         self.printer_cstatus_offset = 0
         self._spool_idx = 0
@@ -3497,6 +3498,7 @@ class OmegaBatchApp:
         self._live_appended_pos = set()
         self.consecutive_ng_count = 0
         self.consecutive_ng_has_mismatch = False
+        self._pending_finalize_after_cascade = False
         self.is_resyncing_printer = False
         self.printer_cstatus_offset = 0
         self._spool_idx = 0
@@ -6001,6 +6003,7 @@ class OmegaBatchApp:
         self.consecutive_ng_count = 0
         self.consecutive_ng_has_mismatch = False
         self.cascade_warning_active = False
+        self._pending_finalize_after_cascade = False
         self.is_resyncing_printer = False
         self.printer_cstatus_offset = self.current_judgments if resumed_idx > 0 else 0
         self._resumed_start_index = 0
@@ -6454,12 +6457,12 @@ class OmegaBatchApp:
                     # Semua item yang ada sejauh ini sudah terkirim ke printer.
                     # Tunggu selama masih ada kardus in-transit di waiting_queue;
                     # jika ada Live Batch Append masuk sebelum kardus terakhir dinilai, loop otomatis lanjut kirim!
-                    if self.waiting_queue and not getattr(self, 'batch_completed', False):
+                    if (self.waiting_queue or getattr(self, 'cascade_warning_active', False) or getattr(self, '_pending_finalize_after_cascade', False)) and not getattr(self, 'batch_completed', False):
                         if not logged_all_sent:
                             self.log_msg("-> Semua data batch telah terkirim ke printer. Menunggu proses scan/judgement kardus terakhir...")
                             logged_all_sent = True
                         time.sleep(0.25)
-                        if self.check_is_simulation() and self.check_is_auto_judge_sim():
+                        if self.waiting_queue and self.check_is_simulation() and self.check_is_auto_judge_sim():
                             try:
                                 self.root.after(0, lambda: self.simulate_judge(True))
                             except Exception:
@@ -6653,7 +6656,9 @@ class OmegaBatchApp:
             # Batch TETAP AKTIF (is_printing = True, status = RUNNING), tombol STOP dan PAUSE tetap aktif!
             is_still_inspecting = not getattr(self, 'stop_requested', False) and not getattr(self, 'batch_completed', False) and (
                 len(getattr(self, 'waiting_queue', [])) > 0 or 
-                getattr(self, 'current_judgments', 0) < getattr(self, 'expected_total_judgments', 0)
+                getattr(self, 'current_judgments', 0) < getattr(self, 'expected_total_judgments', 0) or
+                getattr(self, 'cascade_warning_active', False) or
+                getattr(self, '_pending_finalize_after_cascade', False)
             )
             if not is_still_inspecting:
                 self.is_printing = False
@@ -7179,8 +7184,19 @@ class OmegaBatchApp:
             # - Jika NG biasa (< 3 berturut-turut): Kirim DO 0 SAJA (Pusher rejector), TIDAK kirim DO 1.
             # - Jika NG 3 kali berturut-turut: Kirim DO 1 SAJA (Fault signal), TIDAK memicu DO 0 (Pusher).
             #   ver7.1: Bedakan antara 3x FAIL dengan MISMATCH (tawarkan sinkronisasi printer) vs tanpa MISMATCH (cek tinta/head).
+            is_last_coupon_reached = (
+                getattr(self, 'expected_total_judgments', 0) > 0 and
+                (getattr(self, 'current_judgments', 0) + 1) >= getattr(self, 'expected_total_judgments', 0)
+            )
             if self.consecutive_ng_count >= 3:
-                self._warn_cascade_ng(has_mismatch=bool(getattr(self, 'consecutive_ng_has_mismatch', False)))
+                if is_last_coupon_reached:
+                    self._pending_finalize_after_cascade = True
+                    self._warn_cascade_ng(
+                        has_mismatch=bool(getattr(self, 'consecutive_ng_has_mismatch', False)),
+                        is_last_coupon=True
+                    )
+                else:
+                    self._warn_cascade_ng(has_mismatch=bool(getattr(self, 'consecutive_ng_has_mismatch', False)))
             else:
                 self.schedule_box_rejection(box_no)
 
@@ -7247,9 +7263,16 @@ class OmegaBatchApp:
         
         # JIKA JUMLAH SCAN == JUMLAH DATA YANG DIKIRIM (LOAD) (Atomik dengan _batch_append_lock)
         with self._batch_append_lock:
-            should_finalize = (self.current_judgments >= self.expected_total_judgments)
-            if should_finalize:
-                self.batch_completed = True
+            reached_target = (self.current_judgments >= self.expected_total_judgments)
+            if reached_target:
+                if getattr(self, 'cascade_warning_active', False) or getattr(self, '_pending_finalize_after_cascade', False):
+                    self._pending_finalize_after_cascade = True
+                    should_finalize = False
+                else:
+                    self.batch_completed = True
+                    should_finalize = True
+            else:
+                should_finalize = False
         if should_finalize:
             self.finalize_batch()
 
@@ -7653,12 +7676,14 @@ class OmegaBatchApp:
             _worker_resync()
             return True
 
-    def _warn_cascade_ng(self, has_mismatch=None):
+    def _warn_cascade_ng(self, has_mismatch=None, is_last_coupon=False):
         """
-        Penanganan 3x FAILED berturut-turut (ver8.1):
+        Penanganan 3x FAILED berturut-turut (ver8.1 / ver8.2):
         - Mengirim sinyal khusus DO 5 (O5 / Coil 5) secara latching sampai validasi popup selesai (terpisah dari O1 Fault).
-        - Jika ada minimal 1x MISMATCH: tawarkan Sinkronisasi Ulang Printer (STOP -> 5s -> RESET|2 -> 1s -> CLR -> 1s -> MFD 3 buffer -> 1s).
-        - Jika TANPA MISMATCH (gagal baca/ERROR/No Read): beri peringatan potensi tinta kurang / print head miring -> lanjutkan via RESUME.
+        - Jika terjadi tepat pada kupon terakhir batch (is_last_coupon=True): tahan finalisasi batch sampai inspeksi fisik
+          3 kardus terakhir dikonfirmasi & diotorisasi Admin, tanpa menawarkan Resync/RESUME -> lepas O5 lalu lanjut finalize_batch().
+        - Jika di tengah batch & ada minimal 1x MISMATCH: tawarkan Sinkronisasi Ulang Printer (STOP -> RESET|2 -> CLR -> 3 buffer MFD).
+        - Jika di tengah batch TANPA MISMATCH (gagal baca/ERROR/No Read): beri peringatan cek tinta/head -> lanjutkan via RESUME.
         """
         if self.cascade_warning_active:
             return
@@ -7666,8 +7691,16 @@ class OmegaBatchApp:
             has_mismatch = bool(getattr(self, 'consecutive_ng_has_mismatch', False))
 
         self.cascade_warning_active = True
+        if is_last_coupon:
+            self._pending_finalize_after_cascade = True
         self.set_system_status("ALARM")
-        if has_mismatch:
+        if is_last_coupon:
+            mm_info = "dengan MISMATCH" if has_mismatch else "Tanpa Mismatch / Gagal Baca"
+            self.log_msg(
+                f"[ALARM 3x FAILED - KUPON TERAKHIR] Terdeteksi {self.consecutive_ng_count}x FAILED berturut-turut ({mm_info}) "
+                "pada kupon terakhir batch! Mengirim sinyal 3x FAILED (DO 5 / O5) ke PLC & menahan finalisasi sampai inspeksi fisik selesai..."
+            )
+        elif has_mismatch:
             self.log_msg(f"[ALARM DESINKRONISASI] Terdeteksi {self.consecutive_ng_count}x FAILED berturut-turut dengan MISMATCH! Mengirim sinyal 3x FAILED (DO 5 / O5) ke PLC...")
         else:
             self.log_msg(f"[ALARM KUALITAS CETAK] Terdeteksi {self.consecutive_ng_count}x FAILED berturut-turut (Tanpa Mismatch / Gagal Baca)! Mengirim sinyal 3x FAILED (DO 5 / O5) ke PLC...")
@@ -7676,7 +7709,7 @@ class OmegaBatchApp:
         if hasattr(self, 'do_leds') and len(self.do_leds) >= 6:
             self.do_leds[5].config(bg="#ea580c")
 
-        # Set status jeda/pause otomatis saat 3x FAILED beruntun agar tombol GUI menjadi 'Resume'
+        # Set status jeda/pause otomatis saat 3x FAILED beruntun agar konveyor STOP & tombol GUI menjadi 'Resume'
         if getattr(self, 'is_printing', False):
             self.pause_requested = True
             self._sync_pause_button_ui()
@@ -7687,7 +7720,30 @@ class OmegaBatchApp:
         def _show_dialog():
             started_resync = False
             try:
-                if has_mismatch:
+                if is_last_coupon:
+                    title_last = "Peringatan: 3x FAILED pada Kupon Terakhir Batch"
+                    cause_desc = (
+                        "dengan MISMATCH barcode (urutan cetak tidak cocok)"
+                        if has_mismatch
+                        else "(Tanpa Mismatch / Gagal Baca, periksa tinta/print head/scanner)"
+                    )
+                    body_last = (
+                        f"Terdeteksi {self.consecutive_ng_count}x status FAILED berturut-turut {cause_desc} "
+                        "tepat pada KUPON TERAKHIR batch!\n\n"
+                        "Konveyor telah dihentikan (O5 aktif) dan pusher tidak dipicu pada kardus terakhir.\n"
+                        "WAJIB periksa kondisi fisik 3 kardus terakhir di konveyor dan pisahkan kardus yang cacat/gagal cetak.\n\n"
+                        "Seluruh kupon pada batch ini sudah selesai dinilai (tidak perlu sinkronisasi printer maupun RESUME).\n"
+                        "Setelah konfirmasi & otorisasi Supervisor/Admin, sinyal 3x FAILED (O5) akan dilepas "
+                        "dan sistem akan otomatis menjalankan Finalisasi Batch (pembersihan printer, laporan Excel, & sinkronisasi API)."
+                    )
+                    messagebox.showwarning(title_last, body_last, parent=self.root)
+                    while not self.require_admin_authorization("Konfirmasi 3x FAILED Kupon Terakhir & Finalisasi Batch", parent=self.root):
+                        messagebox.showwarning(
+                            title_last,
+                            "Otorisasi Supervisor/Admin diperlukan untuk menyelesaikan alarm 3x FAILED pada kupon terakhir sebelum Finalisasi Batch.",
+                            parent=self.root
+                        )
+                elif has_mismatch:
                     title_mm = "Peringatan: Desinkronisasi Antrean (3x FAILED MISMATCH)"
                     body_mm = (
                         f"Terdeteksi {self.consecutive_ng_count}x status FAILED berturut-turut dengan MISMATCH barcode!\n\n"
@@ -7743,14 +7799,35 @@ class OmegaBatchApp:
                     self.cascade_warning_active = False
                     if hasattr(self, 'do_leds') and len(self.do_leds) >= 6:
                         self.do_leds[5].config(bg="grey")
-                    if getattr(self, 'is_printing', False):
-                        if getattr(self, 'pause_requested', False):
-                            self.set_system_status("PAUSED")
-                        else:
-                            self.set_system_status("RUNNING")
+
+                    should_deferred_finalize = False
+                    if getattr(self, '_pending_finalize_after_cascade', False):
+                        self._pending_finalize_after_cascade = False
+                        with self._batch_append_lock:
+                            if (
+                                not getattr(self, 'stop_requested', False) and
+                                not getattr(self, 'batch_completed', False) and
+                                getattr(self, 'expected_total_judgments', 0) > 0 and
+                                getattr(self, 'current_judgments', 0) >= getattr(self, 'expected_total_judgments', 0)
+                            ):
+                                self.batch_completed = True
+                                should_deferred_finalize = True
+
+                    if should_deferred_finalize:
+                        self.pause_requested = False
+                        self._sync_pause_button_ui()
+                        self._sync_conveyor_permissive()
+                        self.log_msg("-> [3x FAILED KUPON TERAKHIR] Validasi Admin selesai & sinyal O5 dilepas. Melanjutkan Finalisasi Batch...")
+                        self.finalize_batch()
                     else:
-                        self.set_system_status("READY")
-                    self._sync_conveyor_permissive()
+                        if getattr(self, 'is_printing', False):
+                            if getattr(self, 'pause_requested', False):
+                                self.set_system_status("PAUSED")
+                            else:
+                                self.set_system_status("RUNNING")
+                        else:
+                            self.set_system_status("READY")
+                        self._sync_conveyor_permissive()
 
         self.root.after(100, _show_dialog)
 
@@ -8882,6 +8959,7 @@ class OmegaBatchApp:
         self.consecutive_ng_count = 0
         self.consecutive_ng_has_mismatch = False
         self.cascade_warning_active = False
+        self._pending_finalize_after_cascade = False
         self.is_resyncing_printer = False
         self.printer_cstatus_offset = resumed_idx
         self._resumed_start_index = resumed_idx
@@ -9199,6 +9277,7 @@ class OmegaBatchApp:
         self._live_appended_pos = set()
         self.consecutive_ng_count = 0
         self.consecutive_ng_has_mismatch = False
+        self._pending_finalize_after_cascade = False
         self.is_resyncing_printer = False
         self.printer_cstatus_offset = 0
         self._spool_idx = 0
