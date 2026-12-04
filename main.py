@@ -6000,8 +6000,9 @@ class OmegaBatchApp:
         self._completion_handling_active = False
         self.stop_requested = False
         self.pause_requested = False
-        self.consecutive_ng_count = 0
-        self.consecutive_ng_has_mismatch = False
+        if resumed_idx <= 0:
+            self.consecutive_ng_count = 0
+            self.consecutive_ng_has_mismatch = False
         self.cascade_warning_active = False
         self._pending_finalize_after_cascade = False
         self.is_resyncing_printer = False
@@ -6069,10 +6070,13 @@ class OmegaBatchApp:
                 messagebox.showwarning("Tombol Stop Aktif", "Tombol Stop pada panel PLC masih dalam posisi tertekan!\nLepaskan tombol terlebih dahulu untuk melanjutkan.", parent=self.root)
                 return
 
-            # Reset status Fault & Counter 3x FAILED saat RESUME
-            self.consecutive_ng_count = 0
-            self.consecutive_ng_has_mismatch = False
-            self.cascade_warning_active = False
+            # ver8.3: Pertahankan counter FAILED beruntun (< 3) saat PAUSE -> RESUME biasa
+            # agar skenario FAILED #1 -> FAILED #2 -> PAUSE -> RESUME -> FAILED #3 tetap memicu alarm 3x FAILED (O5).
+            # Counter hanya direset di sini bila memang sedang dalam kondisi alarm 3x FAILED (>= 3 / cascade aktif).
+            if getattr(self, 'consecutive_ng_count', 0) >= 3 or getattr(self, 'cascade_warning_active', False):
+                self.consecutive_ng_count = 0
+                self.consecutive_ng_has_mismatch = False
+                self.cascade_warning_active = False
             if hasattr(self, 'do_leds') and len(self.do_leds) >= 2:
                 self.do_leds[1].config(bg="grey")
             if hasattr(self, 'do_leds') and len(self.do_leds) >= 6:
@@ -8956,8 +8960,25 @@ class OmegaBatchApp:
         self.waiting_queue.clear()
         self.ng_list.clear()
         self.preloaded_coupon_qr = None
-        self.consecutive_ng_count = 0
+        # ver8.3: Pulihkan counter FAILED beruntun (1 atau 2) dari ekor riwayat checkpoint
+        trailing_ng_recs = []
+        for rec in reversed(judged_records):
+            st_u = str(rec.get("Status", "")).strip().upper()
+            if st_u in ("FAILED", "FAIL", "NG"):
+                trailing_ng_recs.append(rec)
+            else:
+                break
+        restored_streak = len(trailing_ng_recs) % 3
+        self.consecutive_ng_count = restored_streak
         self.consecutive_ng_has_mismatch = False
+        if restored_streak > 0:
+            for rec in trailing_ng_recs[:restored_streak]:
+                exp_qr = str(rec.get("CouponCode") or rec.get("QR") or "").strip()
+                s1_v = str(rec.get("Scanner 1", "") or "")
+                s2_v = str(rec.get("Scanner 2", "") or "")
+                if self._is_scan_value_mismatch(s1_v, exp_qr) or self._is_scan_value_mismatch(s2_v, exp_qr):
+                    self.consecutive_ng_has_mismatch = True
+                    break
         self.cascade_warning_active = False
         self._pending_finalize_after_cascade = False
         self.is_resyncing_printer = False
