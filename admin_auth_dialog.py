@@ -27,35 +27,16 @@ class AdminAuthDialog:
             target_parent = target_parent.root
 
         self.dialog = tk.Toplevel(target_parent)
+        self.dialog.withdraw()
         self.dialog.title(self.title_text)
         self.dialog.resizable(False, False)
         self.dialog.configure(bg="#ffffff")
         if target_parent and isinstance(target_parent, (tk.Tk, tk.Toplevel)):
             self.dialog.transient(target_parent)
 
-        dlg_w = 460
-        dlg_h = 360
-
-        # Posisikan dialog tepat di tengah parent atau layar
-        try:
-            self.dialog.update_idletasks()
-            if target_parent and target_parent.winfo_exists() and target_parent.winfo_width() > 100:
-                rx = target_parent.winfo_rootx()
-                ry = target_parent.winfo_rooty()
-                rw = target_parent.winfo_width()
-                rh = target_parent.winfo_height()
-                x = max(0, rx + (rw - dlg_w) // 2)
-                y = max(0, ry + (rh - dlg_h) // 2)
-            else:
-                sw = self.dialog.winfo_screenwidth()
-                sh = self.dialog.winfo_screenheight()
-                x = max(0, (sw - dlg_w) // 2)
-                y = max(0, (sh - dlg_h) // 2)
-            self.dialog.geometry(f"{dlg_w}x{dlg_h}+{x}+{y}")
-        except Exception:
-            self.dialog.geometry(f"{dlg_w}x{dlg_h}")
-
+        self._target_parent = target_parent
         self._build_ui()
+        self._fit_geometry()
 
         self.dialog.protocol("WM_DELETE_WINDOW", self._on_cancel)
         self.dialog.bind("<Escape>", lambda e: self._on_cancel())
@@ -72,6 +53,33 @@ class AdminAuthDialog:
 
         self.dialog.wait_window()
 
+    def _fit_geometry(self):
+        """Sesuaikan ukuran dialog secara otomatis terhadap DPI scaling Windows agar footer tombol tidak terpotong (ver8.4)."""
+        try:
+            self.dialog.update_idletasks()
+            dlg_w = max(460, self.dialog.winfo_reqwidth() + 8)
+            dlg_h = max(380, self.dialog.winfo_reqheight() + 14)
+            sw = self.dialog.winfo_screenwidth()
+            sh = self.dialog.winfo_screenheight()
+            dlg_w = min(dlg_w, max(360, sw - 40))
+            dlg_h = min(dlg_h, max(280, sh - 60))
+            target_parent = getattr(self, '_target_parent', None)
+            if target_parent and target_parent.winfo_exists() and target_parent.winfo_width() > 100:
+                rx = target_parent.winfo_rootx()
+                ry = target_parent.winfo_rooty()
+                rw = target_parent.winfo_width()
+                rh = target_parent.winfo_height()
+                x = max(0, rx + (rw - dlg_w) // 2)
+                y = max(0, ry + (rh - dlg_h) // 2)
+            else:
+                x = max(0, (sw - dlg_w) // 2)
+                y = max(0, (sh - dlg_h) // 2)
+            x = min(x, max(0, sw - dlg_w))
+            y = min(y, max(0, sh - dlg_h))
+            self.dialog.geometry(f"{dlg_w}x{dlg_h}+{x}+{y}")
+        except Exception:
+            self.dialog.geometry("460x400")
+
     def _build_ui(self):
         # 1. Garis aksen 3px di bagian teratas
         bar_accent = tk.Frame(self.dialog, bg="#6366f1", height=3)
@@ -87,7 +95,29 @@ class AdminAuthDialog:
         )
         lbl_title.pack(anchor="w")
 
-        # 3. Body Container
+        # 3. Bottom Button Bar — WAJIB di-pack SEBELUM f_body agar tidak pernah tergencet pada Windows DPI 125%/150% (ver8.4)
+        self.f_btn = tk.Frame(self.dialog, bg="#f8fafc", padx=16, pady=10, highlightthickness=1, highlightbackground="#e2e8f0")
+        self.f_btn.pack(fill=tk.X, side=tk.BOTTOM)
+
+        self.btn_cancel = tk.Button(
+            self.f_btn, text=tr("btn_cancel_auth"),
+            font=("Segoe UI", 9, "bold"),
+            bg="#e2e8f0", fg="#334155", activebackground="#cbd5e1", activeforeground="#0f172a",
+            relief="flat", bd=0, padx=14, pady=6, cursor="hand2",
+            command=self._on_cancel
+        )
+        self.btn_cancel.pack(side=tk.RIGHT, padx=(8, 0))
+
+        self.btn_ok = tk.Button(
+            self.f_btn, text=tr("btn_authorize"),
+            font=("Segoe UI", 9, "bold"),
+            bg="#2563eb", fg="#ffffff", activebackground="#1d4ed8", activeforeground="#ffffff",
+            relief="flat", bd=0, padx=16, pady=6, cursor="hand2",
+            command=self._on_submit
+        )
+        self.btn_ok.pack(side=tk.RIGHT)
+
+        # 4. Body Container
         f_body = tk.Frame(self.dialog, bg="#ffffff", padx=20, pady=14)
         f_body.pack(fill=tk.BOTH, expand=True)
 
@@ -105,7 +135,7 @@ class AdminAuthDialog:
             f_action.pack(fill=tk.X, pady=(0, 12))
             lbl_act_lbl = tk.Label(f_action, text="Tindakan:" if i18n.get_lang() == "id" else "Action:", font=("Segoe UI", 8, "bold"), fg="#64748b", bg="#f1f5f9")
             lbl_act_lbl.pack(side=tk.LEFT)
-            lbl_act_val = tk.Label(f_action, text=f" {self.action_name}", font=("Segoe UI", 9, "bold"), fg="#0f172a", bg="#f1f5f9")
+            lbl_act_val = tk.Label(f_action, text=f" {self.action_name}", font=("Segoe UI", 9, "bold"), fg="#0f172a", bg="#f1f5f9", wraplength=330, justify="left")
             lbl_act_val.pack(side=tk.LEFT)
 
         # Input Username Admin
@@ -149,33 +179,26 @@ class AdminAuthDialog:
         self.lbl_err = tk.Label(f_body, text="", font=("Segoe UI", 8, "bold"), fg="#dc2626", bg="#ffffff", wraplength=410, justify="left")
         self.lbl_err.pack(anchor="w", pady=(0, 4))
 
-        # 4. Bottom Button Bar
-        f_btn = tk.Frame(self.dialog, bg="#f8fafc", padx=16, pady=10, highlightthickness=1, highlightbackground="#e2e8f0")
-        f_btn.pack(fill=tk.X, side=tk.BOTTOM)
-
-        btn_cancel = ttk.Button(f_btn, text=tr("btn_cancel_auth"), style="Toolbar.TButton", command=self._on_cancel, width=10)
-        btn_cancel.pack(side=tk.RIGHT, padx=(6, 0))
-
-        btn_ok = ttk.Button(f_btn, text=tr("btn_authorize"), style="Primary.TButton", command=self._on_submit, width=12)
-        btn_ok.pack(side=tk.RIGHT)
-
     def _on_submit(self):
         username = self.var_user.get().strip().lower()
         password = self.var_pass.get().strip()
 
         if not username:
             self.lbl_err.config(text="Username tidak boleh kosong." if i18n.get_lang() == "id" else "Username cannot be empty.")
+            self._fit_geometry()
             self.ent_user.focus_set()
             return
 
         if not password:
             self.lbl_err.config(text="Password tidak boleh kosong." if i18n.get_lang() == "id" else "Password cannot be empty.")
+            self._fit_geometry()
             self.ent_pass.focus_set()
             return
 
         success, user_data, msg = self.auth_manager.authenticate(username, password)
         if not success:
             self.lbl_err.config(text=msg or tr("msg_auth_failed"))
+            self._fit_geometry()
             self.var_pass.set("")
             self.ent_pass.focus_set()
             return
@@ -183,6 +206,7 @@ class AdminAuthDialog:
         role = str(user_data.get("role", "")).lower()
         if role not in ("admin", "developer"):
             self.lbl_err.config(text=tr("msg_auth_failed"))
+            self._fit_geometry()
             self.var_pass.set("")
             self.ent_pass.focus_set()
             return

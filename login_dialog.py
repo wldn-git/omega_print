@@ -222,23 +222,26 @@ class ChangePasswordDialog:
         self.current_user = current_user_info
 
         self.dialog = tk.Toplevel(parent)
+        self.dialog.withdraw()
         self.dialog.title(tr("chg_win_title"))
-        self.dialog.geometry("390x360")
         self.dialog.resizable(False, False)
         self.dialog.configure(bg="#f1f5f9")
 
         self.dialog.transient(parent)
-        self.dialog.grab_set()
+        self._build_ui()
 
-        # Center
+        # Auto-fit tinggi sesuai konten & DPI scaling Windows agar tombol Simpan tidak terpotong (ver8.4)
         self.dialog.update_idletasks()
         sw = self.dialog.winfo_screenwidth()
         sh = self.dialog.winfo_screenheight()
-        x = max(0, int((sw - 390) / 2))
-        y = max(0, int((sh - 360) / 2))
-        self.dialog.geometry(f"390x360+{x}+{y}")
-
-        self._build_ui()
+        dlg_w = max(390, self.dialog.winfo_reqwidth() + 12)
+        dlg_h = max(340, self.dialog.winfo_reqheight() + 14)
+        x = max(0, int((sw - dlg_w) / 2))
+        y = max(0, int((sh - dlg_h) / 2))
+        self.dialog.geometry(f"{dlg_w}x{dlg_h}+{x}+{y}")
+        self.dialog.deiconify()
+        self.dialog.lift()
+        self.dialog.grab_set()
 
     def _build_ui(self):
         lbl_t = tk.Label(self.dialog, text=tr("chg_hdr"), font=("Segoe UI", 12, "bold"), fg="#0f172a", bg="#f1f5f9")

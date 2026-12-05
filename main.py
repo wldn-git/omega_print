@@ -517,6 +517,10 @@ class OmegaBatchApp:
         self.modbus_stopbits = tk.StringVar(value="1")
         self.modbus_serial_mode = tk.StringVar(value="RTU") # RTU atau ASCII
         self.slave_id = tk.IntVar(value=1)
+        self._loading_config_flag = False
+        self._config_dirty = False
+        self._last_config_saved_at = None
+        self._config_trace_bound = False
                 
         self.is_io_running = False # Flag monitoring
 
@@ -1211,6 +1215,34 @@ class OmegaBatchApp:
             except Exception:
                 pass
 
+    def _auto_fit_and_center_dialog(self, dlg, min_w: int, min_h: int, parent=None):
+        """Sesuaikan tinggi dialog secara otomatis terhadap DPI scaling Windows agar tombol footer tidak terpotong (ver8.4)."""
+        try:
+            dlg.update_idletasks()
+            req_w = dlg.winfo_reqwidth()
+            req_h = dlg.winfo_reqheight()
+            final_w = max(int(min_w), req_w + 8)
+            final_h = max(int(min_h), req_h + 14)
+            sw = dlg.winfo_screenwidth()
+            sh = dlg.winfo_screenheight()
+            final_w = min(final_w, max(320, sw - 40))
+            final_h = min(final_h, max(220, sh - 60))
+            ref = parent if (parent is not None and parent.winfo_exists()) else self.root
+            if ref and ref.winfo_exists() and ref.winfo_width() > 100 and ref.winfo_height() > 100:
+                x = max(0, ref.winfo_rootx() + (ref.winfo_width() - final_w) // 2)
+                y = max(0, ref.winfo_rooty() + (ref.winfo_height() - final_h) // 2)
+            else:
+                x = max(0, (sw - final_w) // 2)
+                y = max(0, (sh - final_h) // 2)
+            x = min(x, max(0, sw - final_w))
+            y = min(y, max(0, sh - final_h))
+            dlg.geometry(f"{final_w}x{final_h}+{x}+{y}")
+        except Exception:
+            try:
+                dlg.geometry(f"{min_w}x{min_h}")
+            except Exception:
+                pass
+
     def show_hardware_alarm_popup(self, device_type):
         """
         Menampilkan popup alarm modal di tengah layar saat hardware terputus tiba-tiba (v3.0).
@@ -1261,6 +1293,7 @@ class OmegaBatchApp:
             dev_name = f"Hardware ({device_type})"
 
         win = tk.Toplevel(self.root)
+        win.withdraw()
         self._active_alarm_dialogs[device_type] = win
         win.title(tr("alarm_hw_title"))
         win.configure(bg="#f8fafc")
@@ -1268,31 +1301,6 @@ class OmegaBatchApp:
         win.transient(self.root)
         try:
             win.attributes("-topmost", True)
-        except Exception:
-            pass
-
-        win_w = 520
-        win_h = 280
-        win.geometry(f"{win_w}x{win_h}")
-
-        # Posisikan tepat di tengah layar / tengah window utama
-        try:
-            win.update_idletasks()
-            root_x = self.root.winfo_x()
-            root_y = self.root.winfo_y()
-            root_w = self.root.winfo_width()
-            root_h = self.root.winfo_height()
-            if root_w > 100 and root_h > 100:
-                x = max(0, root_x + (root_w - win_w) // 2)
-                y = max(0, root_y + (root_h - win_h) // 2)
-            else:
-                x = max(0, (win.winfo_screenwidth() - win_w) // 2)
-                y = max(0, (win.winfo_screenheight() - win_h) // 2)
-            win.geometry(f"{win_w}x{win_h}+{x}+{y}")
-            win.deiconify()
-            win.lift()
-            win.attributes("-topmost", True)
-            win.focus_force()
         except Exception:
             pass
 
@@ -1335,7 +1343,11 @@ class OmegaBatchApp:
             bg="#dc2626"
         ).pack(anchor="w", pady=(2, 0))
 
-        # 2. Konten Tengah
+        # 2. Footer Tombol Aksi — di-pack SEBELUM content_f agar tidak tergencet di DPI 125%/150% (ver8.4)
+        btn_f = tk.Frame(win, bg="#f8fafc", padx=18, pady=12, highlightthickness=1, highlightbackground="#e2e8f0")
+        btn_f.pack(fill=tk.X, side=tk.BOTTOM)
+
+        # 3. Konten Tengah
         content_f = tk.Frame(win, bg="#f8fafc", padx=18, pady=12)
         content_f.pack(fill=tk.BOTH, expand=True)
 
@@ -1374,10 +1386,6 @@ class OmegaBatchApp:
             font=("Segoe UI", 8), fg="#475569", bg="#f8fafc",
             wraplength=480, justify="left"
         ).pack(anchor="w")
-
-        # 3. Footer Tombol Aksi
-        btn_f = tk.Frame(win, bg="#f8fafc", padx=18, pady=12)
-        btn_f.pack(fill=tk.X, side=tk.BOTTOM)
 
         def _on_retry():
             if not self.require_admin_authorization("Coba Hubungkan Ulang Perangkat Terputus", parent=win):
@@ -1418,6 +1426,14 @@ class OmegaBatchApp:
 
         win.btn_retry = btn_retry
         win.btn_close = btn_close
+        self._auto_fit_and_center_dialog(win, 520, 290)
+        try:
+            win.deiconify()
+            win.lift()
+            win.attributes("-topmost", True)
+            win.focus_force()
+        except Exception:
+            pass
 
     def _dismiss_alarm_popup(self, device_type):
         """Menutup popup alarm hardware tertentu secara otomatis saat terhubung kembali (v3.0)"""
@@ -1883,29 +1899,17 @@ class OmegaBatchApp:
             self.populate_po_batch_selectors()
 
     def open_petani_api_batch_dialog(self):
-        """Membuka form input Kode Batch untuk menarik kupon dari API Petani App (Printer Benderang) - ver8.0"""
+        """Membuka form input Kode Batch untuk menarik kupon dari API Petani App (Printer Benderang) - ver8.0 / ver8.4"""
         dlg = tk.Toplevel(self.root)
+        dlg.withdraw()
         dlg.title(tr("dlg_petani_api_title"))
-        dlg.geometry("500x295")
         dlg.resizable(False, False)
         dlg.configure(bg="#ffffff")
         dlg.transient(self.root)
-        try:
-            dlg.grab_set()
-        except Exception:
-            pass
-
-        try:
-            dlg.update_idletasks()
-            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 250
-            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 148
-            dlg.geometry(f"+{x}+{y}")
-        except Exception:
-            pass
 
         # Header industrial gelap dengan garis aksen oranye
         f_hdr = tk.Frame(dlg, bg="#1e293b", padx=18, pady=12)
-        f_hdr.pack(fill=tk.X)
+        f_hdr.pack(fill=tk.X, side=tk.TOP)
         tk.Label(
             f_hdr, text=tr("dlg_petani_api_title"),
             font=("Segoe UI", 11, "bold"), fg="#ffffff", bg="#1e293b"
@@ -1914,7 +1918,11 @@ class OmegaBatchApp:
             f_hdr, text=tr("dlg_petani_api_sub"),
             font=("Segoe UI", 8), fg="#cbd5e1", bg="#1e293b"
         ).pack(anchor="w", pady=(2, 0))
-        tk.Frame(dlg, bg="#ea580c", height=3).pack(fill=tk.X)
+        tk.Frame(dlg, bg="#ea580c", height=3).pack(fill=tk.X, side=tk.TOP)
+
+        # Footer buttons — WAJIB di-pack SEBELUM f_body agar tidak terpotong pada Windows DPI 125%/150% (ver8.4)
+        f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=12, highlightthickness=1, highlightbackground="#e2e8f0")
+        f_btns.pack(fill=tk.X, side=tk.BOTTOM)
 
         # Body
         f_body = tk.Frame(dlg, bg="#ffffff", padx=18, pady=14)
@@ -1937,7 +1945,6 @@ class OmegaBatchApp:
         var_batch = tk.StringVar(value="")
         ent_batch = ttk.Entry(f_body, textvariable=var_batch, font=("Segoe UI", 11))
         ent_batch.pack(fill=tk.X, ipady=4)
-        ent_batch.focus_set()
 
         tk.Label(
             f_body,
@@ -1951,10 +1958,6 @@ class OmegaBatchApp:
             fg="#334155", bg="#ffffff", anchor="w", justify="left", wraplength=460
         )
         lbl_status.pack(fill=tk.X, pady=(2, 0))
-
-        # Footer buttons
-        f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=10, highlightthickness=1, highlightbackground="#e2e8f0")
-        f_btns.pack(fill=tk.X, side=tk.BOTTOM)
 
         fetch_state = {"busy": False}
 
@@ -2053,13 +2056,17 @@ class OmegaBatchApp:
 
             threading.Thread(target=_worker, daemon=True).start()
 
-        btn_cancel = ttk.Button(
+        btn_cancel = tk.Button(
             f_btns,
             text="Batal" if i18n.get_lang() == "id" else "Cancel",
-            style="Toolbar.TButton",
+            font=("Segoe UI", 9, "bold"),
+            bg="#e2e8f0", fg="#334155",
+            activebackground="#cbd5e1", activeforeground="#0f172a",
+            relief="flat", bd=0, padx=16, pady=6, cursor="hand2",
             command=dlg.destroy
         )
         btn_cancel.pack(side=tk.LEFT)
+        self._bind_hover(btn_cancel, "#e2e8f0", "#cbd5e1")
 
         btn_fetch = tk.Button(
             f_btns,
@@ -2076,8 +2083,18 @@ class OmegaBatchApp:
         ent_batch.bind("<Return>", _do_fetch)
         dlg.ent_batch = ent_batch
         dlg.btn_fetch = btn_fetch
+        dlg.btn_cancel = btn_cancel
+        dlg.f_btns = f_btns
         dlg.lbl_status = lbl_status
         dlg.var_batch = var_batch
+        self._auto_fit_and_center_dialog(dlg, 500, 315)
+        try:
+            dlg.deiconify()
+            dlg.lift()
+            dlg.grab_set()
+            ent_batch.focus_set()
+        except Exception:
+            pass
         self._last_petani_api_dlg = dlg
 
     def on_choose_upload_folder(self):
@@ -4788,103 +4805,263 @@ class OmegaBatchApp:
         self.load_history_table()
 
             
+    def _safe_get_str_var(self, var, default=""):
+        try:
+            val = var.get()
+            return str(val).strip() if val is not None else default
+        except Exception:
+            return default
+
+    def _safe_get_int_var(self, var, default=1):
+        try:
+            raw = var.get()
+            if isinstance(raw, int):
+                return raw
+            raw_s = str(raw).strip()
+            return int(raw_s) if raw_s else default
+        except Exception:
+            return default
+
+    def _update_config_save_badge(self):
+        """Memperbarui badge indikator status simpan konfigurasi pada Sticky Save Bar Tab Koneksi (ver8.4)."""
+        if not hasattr(self, 'lbl_cfg_save_state'):
+            return
+        try:
+            if getattr(self, '_config_dirty', False):
+                self.lbl_cfg_save_state.config(
+                    text=tr("cfg_status_unsaved"),
+                    fg="#b45309", bg="#fffbeb", highlightbackground="#f59e0b"
+                )
+            else:
+                saved_at = getattr(self, '_last_config_saved_at', None)
+                txt = tr("cfg_status_saved_at", time=saved_at) if saved_at else tr("cfg_status_saved")
+                self.lbl_cfg_save_state.config(
+                    text=txt,
+                    fg="#15803d", bg="#f0fdf4", highlightbackground="#86efac"
+                )
+        except Exception:
+            pass
+
+    def _mark_config_dirty(self, *args):
+        if getattr(self, '_loading_config_flag', False):
+            return
+        self._config_dirty = True
+        self._update_config_save_badge()
+
+    def _bind_config_dirty_traces(self):
+        if getattr(self, '_config_trace_bound', False):
+            return
+        self._config_trace_bound = True
+        watched_attrs = [
+            'ip_addr', 'ip_port', 'com_port', 'baudrate',
+            'scanner1_ip', 'scanner1_port', 'scanner2_ip', 'scanner2_port',
+            'dual_scan_timeout_var', 'pusher_delay_var', 'pusher_pulse_var',
+            'modbus_role', 'modbus_ip', 'modbus_port', 'modbus_com', 'modbus_baud',
+            'modbus_databits', 'modbus_parity', 'modbus_stopbits', 'modbus_serial_mode',
+            'slave_id', 'petani_base_url', 'petani_printer_key', 'petani_printer_secret', 'petani_timeout'
+        ]
+        for attr in watched_attrs:
+            v = getattr(self, attr, None)
+            if v is not None and hasattr(v, 'trace_add'):
+                try:
+                    v.trace_add('write', self._mark_config_dirty)
+                except Exception:
+                    pass
+
     def load_hardware_config(self):
-        """Memuat konfigurasi hardware & API yang tersimpan dari data/config.json (S3)"""
+        """Memuat konfigurasi hardware & API dari data/config.json dengan isolasi error per-field (ver8.4)."""
         cfg = self.data_manager.load_config()
         if not cfg:
             return
+        self._loading_config_flag = True
         try:
-            # Printer
-            if "printer_ip" in cfg: self.ip_addr.set(cfg["printer_ip"])
-            if "printer_port" in cfg: self.ip_port.set(cfg["printer_port"])
-            if "com_port" in cfg: self.com_port.set(cfg["com_port"])
-            if "baudrate" in cfg: self.baudrate.set(cfg["baudrate"])
-            
-            # Scanners
-            if "scanner1_ip" in cfg: self.scanner1_ip.set(cfg["scanner1_ip"])
-            if "scanner1_port" in cfg: self.scanner1_port.set(cfg["scanner1_port"])
-            if "scanner2_ip" in cfg: self.scanner2_ip.set(cfg["scanner2_ip"])
-            if "scanner2_port" in cfg: self.scanner2_port.set(cfg["scanner2_port"])
-            if "dual_scan_timeout" in cfg: self.dual_scan_timeout_var.set(str(cfg["dual_scan_timeout"]))
-            
-            # Pusher / Rejector
-            if "pusher_delay" in cfg: self.pusher_delay_var.set(str(cfg["pusher_delay"]))
-            if "pusher_pulse" in cfg: self.pusher_pulse_var.set(str(cfg["pusher_pulse"]))
-            
-            # Modbus
-            if "modbus_role" in cfg and hasattr(self, 'modbus_role'):
-                self.modbus_role.set(cfg["modbus_role"])
-            if "modbus_mode" in cfg and hasattr(self, 'modbus_mode'):
-                self.modbus_mode.set(cfg["modbus_mode"])
-                self.on_modbus_mode_change(None)
-            if "modbus_ip" in cfg: self.modbus_ip.set(cfg["modbus_ip"])
-            if "modbus_port" in cfg: self.modbus_port.set(cfg["modbus_port"])
-            if "modbus_com" in cfg: self.modbus_com.set(cfg["modbus_com"])
-            if "modbus_baud" in cfg: self.modbus_baud.set(cfg["modbus_baud"])
-            if "modbus_databits" in cfg: self.modbus_databits.set(cfg["modbus_databits"])
-            if "modbus_parity" in cfg: self.modbus_parity.set(cfg["modbus_parity"])
-            if "modbus_stopbits" in cfg: self.modbus_stopbits.set(cfg["modbus_stopbits"])
-            if "modbus_serial_mode" in cfg: self.modbus_serial_mode.set(cfg["modbus_serial_mode"])
-            if "slave_id" in cfg: self.slave_id.set(int(cfg["slave_id"]))
+            str_mappings = [
+                ("printer_ip", "ip_addr"),
+                ("printer_port", "ip_port"),
+                ("com_port", "com_port"),
+                ("baudrate", "baudrate"),
+                ("scanner1_ip", "scanner1_ip"),
+                ("scanner1_port", "scanner1_port"),
+                ("scanner2_ip", "scanner2_ip"),
+                ("scanner2_port", "scanner2_port"),
+                ("dual_scan_timeout", "dual_scan_timeout_var"),
+                ("pusher_delay", "pusher_delay_var"),
+                ("pusher_pulse", "pusher_pulse_var"),
+                ("modbus_role", "modbus_role"),
+                ("modbus_ip", "modbus_ip"),
+                ("modbus_port", "modbus_port"),
+                ("modbus_com", "modbus_com"),
+                ("modbus_baud", "modbus_baud"),
+                ("modbus_databits", "modbus_databits"),
+                ("modbus_parity", "modbus_parity"),
+                ("modbus_stopbits", "modbus_stopbits"),
+                ("modbus_serial_mode", "modbus_serial_mode"),
+                ("petani_base_url", "petani_base_url"),
+                ("petani_printer_key", "petani_printer_key"),
+                ("petani_printer_secret", "petani_printer_secret"),
+                ("petani_timeout", "petani_timeout"),
+            ]
+            for key, attr in str_mappings:
+                if key in cfg and cfg[key] is not None and hasattr(self, attr):
+                    try:
+                        getattr(self, attr).set(str(cfg[key]).strip())
+                    except Exception as e_fld:
+                        print(f"Error loading config field {key}: {e_fld}")
 
-            # API Petani App - Printer Benderang (ver8.0 / ver8.1)
-            if "petani_base_url" in cfg and hasattr(self, 'petani_base_url'):
-                self.petani_base_url.set(str(cfg["petani_base_url"]))
-            if "petani_printer_key" in cfg and hasattr(self, 'petani_printer_key'):
-                self.petani_printer_key.set(str(cfg["petani_printer_key"]))
-            if "petani_printer_secret" in cfg and hasattr(self, 'petani_printer_secret'):
-                self.petani_printer_secret.set(str(cfg["petani_printer_secret"]))
-            if "petani_timeout" in cfg and hasattr(self, 'petani_timeout'):
-                self.petani_timeout.set(str(cfg["petani_timeout"]))
+            if "modbus_mode" in cfg and cfg["modbus_mode"] and hasattr(self, 'modbus_mode'):
+                try:
+                    self.modbus_mode.set(str(cfg["modbus_mode"]).strip())
+                    self.on_modbus_mode_change(None)
+                except Exception as e_mm:
+                    print(f"Error loading modbus_mode: {e_mm}")
+
+            if "slave_id" in cfg and hasattr(self, 'slave_id'):
+                try:
+                    sid_val = int(str(cfg["slave_id"]).strip())
+                    self.slave_id.set(max(1, sid_val))
+                except Exception:
+                    self.slave_id.set(1)
+
             if hasattr(self, 'api_manager'):
-                self.api_manager.update_config(cfg)
-        except Exception as e:
-            print(f"Error applying config: {e}")
+                try:
+                    self.api_manager.update_config(cfg)
+                except Exception:
+                    pass
+            self._config_dirty = False
+        finally:
+            self._loading_config_flag = False
+            self._update_config_save_badge()
 
     def save_hardware_config(self, show_msg=False):
-        """Menyimpan konfigurasi hardware & API ke data/config.json tanpa menghapus key lain seperti retensi & bahasa (S3)"""
+        """Menyimpan seluruh konfigurasi hardware & API ke data/config.json dengan validasi aman (ver8.4)."""
         cfg = self.data_manager.load_config() or {}
+
+        # Validasi & sanitasi angka kritikal agar 1 field kosong/invalid tidak pernah menggagalkan penyimpanan!
+        def _clean_int_str(var, cfg_key, default_str, label, min_val=0):
+            raw = self._safe_get_str_var(var, "")
+            try:
+                iv = int(float(raw))
+                if iv < min_val:
+                    raise ValueError(f"< {min_val}")
+                clean_s = str(iv)
+                if raw != clean_s:
+                    self._loading_config_flag = True
+                    try:
+                        var.set(clean_s)
+                    finally:
+                        self._loading_config_flag = False
+                return clean_s, True
+            except Exception:
+                if show_msg:
+                    messagebox.showwarning(
+                        "Input Tidak Valid",
+                        f"Nilai '{label}' harus berupa angka (>= {min_val}).",
+                        parent=self.root
+                    )
+                    return None, False
+                fallback = str(cfg.get(cfg_key, default_str))
+                return fallback, True
+
+        dual_timeout_s, ok1 = _clean_int_str(self.dual_scan_timeout_var, "dual_scan_timeout", "2000", "Scan Pairing Timeout (ms)", min_val=100)
+        if not ok1: return False
+        pusher_delay_s, ok2 = _clean_int_str(self.pusher_delay_var, "pusher_delay", "0", "Pusher Delay (ms)", min_val=0)
+        if not ok2: return False
+        pusher_pulse_s, ok3 = _clean_int_str(self.pusher_pulse_var, "pusher_pulse", "500", "Pusher Pulse (ms)", min_val=50)
+        if not ok3: return False
+        petani_timeout_s, ok4 = _clean_int_str(self.petani_timeout, "petani_timeout", "10", "Timeout API Petani (dtk)", min_val=1)
+        if not ok4: return False
+
+        # Aman dari TclError ketika Entry Slave ID sedang kosong
+        prev_slave = 1
+        try:
+            prev_slave = max(1, int(cfg.get("slave_id", 1)))
+        except Exception:
+            prev_slave = 1
+        slave_val = max(1, self._safe_get_int_var(self.slave_id, default=prev_slave))
+        try:
+            self._loading_config_flag = True
+            self.slave_id.set(slave_val)
+        finally:
+            self._loading_config_flag = False
+
         cfg.update({
-            "printer_ip": self.ip_addr.get(),
-            "printer_port": self.ip_port.get(),
-            "com_port": self.com_port.get(),
-            "baudrate": self.baudrate.get(),
-            "scanner1_ip": self.scanner1_ip.get(),
-            "scanner1_port": self.scanner1_port.get(),
-            "scanner2_ip": self.scanner2_ip.get(),
-            "scanner2_port": self.scanner2_port.get(),
-            "dual_scan_timeout": self.dual_scan_timeout_var.get(),
-            "pusher_delay": self.pusher_delay_var.get(),
-            "pusher_pulse": self.pusher_pulse_var.get(),
-            "modbus_mode": self.modbus_mode.get() if hasattr(self, 'modbus_mode') else "TCP",
-            "modbus_role": self.modbus_role.get() if hasattr(self, 'modbus_role') else "Server (Opsi B: PLC TCPMDR/W)",
-            "modbus_ip": self.modbus_ip.get(),
-            "modbus_port": self.modbus_port.get(),
-            "modbus_com": self.modbus_com.get(),
-            "modbus_baud": self.modbus_baud.get(),
-            "modbus_databits": self.modbus_databits.get(),
-            "modbus_parity": self.modbus_parity.get(),
-            "modbus_stopbits": self.modbus_stopbits.get(),
-            "modbus_serial_mode": self.modbus_serial_mode.get(),
-            "slave_id": self.slave_id.get(),
-            "petani_base_url": self.petani_base_url.get().strip() if hasattr(self, 'petani_base_url') else "https://petani-nk.com",
-            "petani_printer_key": self.petani_printer_key.get().strip() if hasattr(self, 'petani_printer_key') else "",
-            "petani_printer_secret": self.petani_printer_secret.get().strip() if hasattr(self, 'petani_printer_secret') else "",
-            "petani_timeout": self.petani_timeout.get().strip() if hasattr(self, 'petani_timeout') else "10",
+            "printer_ip": self._safe_get_str_var(self.ip_addr, cfg.get("printer_ip", "192.168.100.10")),
+            "printer_port": self._safe_get_str_var(self.ip_port, cfg.get("printer_port", "6008")),
+            "com_port": self._safe_get_str_var(self.com_port, ""),
+            "baudrate": self._safe_get_str_var(self.baudrate, "9600"),
+            "scanner1_ip": self._safe_get_str_var(self.scanner1_ip, cfg.get("scanner1_ip", "192.168.100.100")),
+            "scanner1_port": self._safe_get_str_var(self.scanner1_port, cfg.get("scanner1_port", "9004")),
+            "scanner2_ip": self._safe_get_str_var(self.scanner2_ip, cfg.get("scanner2_ip", "192.168.100.101")),
+            "scanner2_port": self._safe_get_str_var(self.scanner2_port, cfg.get("scanner2_port", "9004")),
+            "dual_scan_timeout": dual_timeout_s,
+            "pusher_delay": pusher_delay_s,
+            "pusher_pulse": pusher_pulse_s,
+            "modbus_mode": self.modbus_mode.get() if hasattr(self, 'modbus_mode') else cfg.get("modbus_mode", "TCP"),
+            "modbus_role": self._safe_get_str_var(self.modbus_role, cfg.get("modbus_role", "Server (Opsi B: PLC TCPMDR/W)")) if hasattr(self, 'modbus_role') else "Server (Opsi B: PLC TCPMDR/W)",
+            "modbus_ip": self._safe_get_str_var(self.modbus_ip, cfg.get("modbus_ip", "127.0.0.1")),
+            "modbus_port": self._safe_get_str_var(self.modbus_port, cfg.get("modbus_port", "502")),
+            "modbus_com": self._safe_get_str_var(self.modbus_com, "COM1"),
+            "modbus_baud": self._safe_get_str_var(self.modbus_baud, "9600"),
+            "modbus_databits": self._safe_get_str_var(self.modbus_databits, "8"),
+            "modbus_parity": self._safe_get_str_var(self.modbus_parity, "Even"),
+            "modbus_stopbits": self._safe_get_str_var(self.modbus_stopbits, "1"),
+            "modbus_serial_mode": self._safe_get_str_var(self.modbus_serial_mode, "RTU"),
+            "slave_id": slave_val,
+            "petani_base_url": self._safe_get_str_var(self.petani_base_url, "https://petani-nk.com") if hasattr(self, 'petani_base_url') else "https://petani-nk.com",
+            "petani_printer_key": self._safe_get_str_var(self.petani_printer_key, "") if hasattr(self, 'petani_printer_key') else "",
+            "petani_printer_secret": self._safe_get_str_var(self.petani_printer_secret, "") if hasattr(self, 'petani_printer_secret') else "",
+            "petani_timeout": petani_timeout_s,
             "language": i18n.get_lang()
         })
         success = self.data_manager.save_config(cfg)
         if hasattr(self, 'api_manager'):
             self.api_manager.update_config(cfg)
+        if success:
+            self._config_dirty = False
+            self._last_config_saved_at = datetime.datetime.now().strftime("%H:%M:%S")
+            self._update_config_save_badge()
         if show_msg:
             if success:
-                messagebox.showinfo("OK", "Konfigurasi berhasil disimpan ke data/config.json!", parent=self.root)
-                self.log_msg("Konfigurasi hardware & API berhasil disimpan ke file data/config.json.")
+                messagebox.showinfo("OK", "Seluruh konfigurasi (Printer, Scanner, Scan Pairing, Pusher Delay/Pulse, Modbus, & API) berhasil disimpan ke data/config.json!", parent=self.root)
+                self.log_msg(f"Konfigurasi berhasil disimpan ke data/config.json (Pairing={dual_timeout_s}ms, Delay={pusher_delay_s}ms, Pulse={pusher_pulse_s}ms).")
             else:
-                messagebox.showerror("Error", "Gagal menyimpan konfigurasi hardware.", parent=self.root)
+                messagebox.showerror("Error", "Gagal menyimpan konfigurasi ke data/config.json. Pastikan aplikasi memiliki izin tulis pada folder data/.", parent=self.root)
         return success
 
     def build_connectivity_tab(self):
+        # --- STICKY CONFIG SAVE BAR (Selalu terlihat di atas tanpa scroll - ver8.4) ---
+        sticky_bar = tk.Frame(
+            self.tab_connectivity, bg="#ffffff", padx=14, pady=8,
+            highlightthickness=1, highlightbackground="#cbd5e1"
+        )
+        sticky_bar.pack(side=tk.TOP, fill=tk.X, padx=4, pady=(4, 6))
+
+        self.lbl_cfg_save_state = tk.Label(
+            sticky_bar, text=tr("cfg_status_saved"),
+            font=("Segoe UI", 8, "bold"),
+            fg="#15803d", bg="#f0fdf4",
+            highlightthickness=1, highlightbackground="#86efac",
+            padx=10, pady=4
+        )
+        self.lbl_cfg_save_state.pack(side=tk.LEFT)
+
+        self.lbl_cfg_sticky_hint = tk.Label(
+            sticky_bar, text=tr("cfg_sticky_hint"),
+            font=("Segoe UI", 8), fg="#64748b", bg="#ffffff"
+        )
+        self.lbl_cfg_sticky_hint.pack(side=tk.LEFT, padx=(12, 8))
+
+        self.btn_save_all_cfg = tk.Button(
+            sticky_bar, text=tr("btn_save_all_cfg"),
+            font=("Segoe UI", 9, "bold"),
+            bg="#2563eb", fg="#ffffff",
+            activebackground="#1d4ed8", activeforeground="#ffffff",
+            relief="flat", bd=0, padx=16, pady=5, cursor="hand2",
+            command=lambda: self.save_hardware_config(show_msg=True)
+        )
+        self.btn_save_all_cfg.pack(side=tk.RIGHT)
+        self._bind_hover(self.btn_save_all_cfg, "#2563eb", "#1d4ed8")
+
         # Buat scrollable container di tab_connectivity agar seluruh section (Printer, Scanner, Modbus, API) dapat diakses nyaman di semua resolusi monitor
         canvas = tk.Canvas(self.tab_connectivity, bg="#f1f5f9", highlightthickness=0)
         v_scroll = ttk.Scrollbar(self.tab_connectivity, orient="vertical", command=canvas.yview)
@@ -4988,6 +5165,8 @@ class OmegaBatchApp:
         self.lbl_pairing_timeout = ttk.Label(f_s_footer, text=tr("lbl_pairing_timeout"))
         self.lbl_pairing_timeout.pack(side=tk.LEFT, padx=(12, 2))
         ttk.Entry(f_s_footer, textvariable=self.dual_scan_timeout_var, width=6).pack(side=tk.LEFT, padx=2)
+        self.btn_save_scanner_cfg = ttk.Button(f_s_footer, text=tr("btn_save_cfg"), command=lambda: self.save_hardware_config(show_msg=True))
+        self.btn_save_scanner_cfg.pack(side=tk.LEFT, padx=(8, 2))
 
         self.lbl_scanner_info = ttk.Label(
             f_s_footer, 
@@ -5009,7 +5188,7 @@ class OmegaBatchApp:
         self.modbus_mode = ttk.Combobox(header_f, values=["TCP", "RTU"], width=7, state="readonly")
         self.modbus_mode.set("TCP")
         self.modbus_mode.pack(side=tk.LEFT, padx=5)
-        self.modbus_mode.bind("<<ComboboxSelected>>", self.on_modbus_mode_change)
+        self.modbus_mode.bind("<<ComboboxSelected>>", lambda e: [self.on_modbus_mode_change(e), self._mark_config_dirty()])
 
         ttk.Label(header_f, text="Peran:").pack(side=tk.LEFT, padx=(8, 2))
         self.cb_modbus_role = ttk.Combobox(header_f, textvariable=self.modbus_role,
@@ -5044,6 +5223,8 @@ class OmegaBatchApp:
         self.lbl_pusher_pulse = ttk.Label(action_bar, text=tr("lbl_pusher_pulse"))
         self.lbl_pusher_pulse.pack(side=tk.LEFT, padx=(8, 2))
         ttk.Entry(action_bar, textvariable=self.pusher_pulse_var, width=5).pack(side=tk.LEFT, padx=2)
+        self.btn_save_modbus_cfg = ttk.Button(action_bar, text=tr("btn_save_cfg"), command=lambda: self.save_hardware_config(show_msg=True))
+        self.btn_save_modbus_cfg.pack(side=tk.LEFT, padx=(8, 2))
 
         # --- PEMETAAN DAN DESKRIPSI ALAMAT I/O (DI / DO) ---
         self.lf_io_mapping = ttk.LabelFrame(self.io_frame, text=tr("conn_io_map_group"), padding="10")
@@ -5213,6 +5394,8 @@ class OmegaBatchApp:
             font=("Segoe UI", 8, "italic"),
             foreground="#64748b"
         ).pack(pady=2)
+        self._bind_config_dirty_traces()
+        self._update_config_save_badge()
            
     def build_logs_tab(self):
         log_card = tk.Frame(
@@ -7462,24 +7645,12 @@ class OmegaBatchApp:
             return
 
         dlg = tk.Toplevel(self.root)
+        dlg.withdraw()
         dlg.title("Sinkronisasi Printer & Antrean")
-        dlg.geometry("490x205")
         dlg.resizable(False, False)
         dlg.configure(bg="#ffffff")
         dlg.transient(self.root)
-        try:
-            dlg.grab_set()
-        except Exception:
-            pass
         dlg.protocol("WM_DELETE_WINDOW", lambda: None)
-
-        try:
-            dlg.update_idletasks()
-            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 245
-            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 102
-            dlg.geometry(f"+{x}+{y}")
-        except Exception:
-            pass
 
         f_hdr = tk.Frame(dlg, bg="#1e293b", padx=16, pady=10)
         f_hdr.pack(fill=tk.X)
@@ -7511,6 +7682,13 @@ class OmegaBatchApp:
         ).pack(anchor="w")
 
         self._dlg_resync = dlg
+        self._auto_fit_and_center_dialog(dlg, 490, 210)
+        try:
+            dlg.deiconify()
+            dlg.lift()
+            dlg.grab_set()
+        except Exception:
+            pass
 
     def update_resync_modal_status(self, step_text):
         """Memperbarui teks tahapan pada modal sinkronisasi printer secara thread-safe."""
@@ -7841,24 +8019,12 @@ class OmegaBatchApp:
             return
 
         dlg = tk.Toplevel(self.root)
+        dlg.withdraw()
         dlg.title("Finalisasi Batch")
-        dlg.geometry("460x190")
         dlg.resizable(False, False)
         dlg.configure(bg="#ffffff")
         dlg.transient(self.root)
-        try:
-            dlg.grab_set()
-        except Exception:
-            pass
         dlg.protocol("WM_DELETE_WINDOW", lambda: None)  # Kunci tombol close paksa X
-
-        try:
-            dlg.update_idletasks()
-            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 230
-            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 95
-            dlg.geometry(f"+{x}+{y}")
-        except Exception:
-            pass
 
         # 1. Header Banner (Dark Industrial)
         f_hdr = tk.Frame(dlg, bg="#1e293b", padx=16, pady=10)
@@ -7894,6 +8060,13 @@ class OmegaBatchApp:
         ).pack(anchor="w")
 
         self._dlg_finalizing = dlg
+        self._auto_fit_and_center_dialog(dlg, 460, 195)
+        try:
+            dlg.deiconify()
+            dlg.lift()
+            dlg.grab_set()
+        except Exception:
+            pass
 
     def update_finalizing_modal_status(self, step_text):
         """Memperbarui teks tahapan pada modal finalisasi secara thread-safe."""
@@ -8479,29 +8652,17 @@ class OmegaBatchApp:
             port = 6008
 
         dlg = tk.Toplevel(self.root)
+        dlg.withdraw()
         dlg.title(tr("dlg_printer_wait_title"))
-        dlg.geometry("540x295")
         dlg.resizable(False, False)
         dlg.configure(bg="#ffffff")
         dlg.transient(self.root)
-        try:
-            dlg.grab_set()
-        except Exception:
-            pass
         # Blokir tombol [X] agar operator tidak menutup paksa tanpa pemulihan / otorisasi Force Stop
         dlg.protocol("WM_DELETE_WINDOW", lambda: None)
 
-        try:
-            dlg.update_idletasks()
-            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 270
-            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 148
-            dlg.geometry(f"+{x}+{y}")
-        except Exception:
-            pass
-
         # Header industrial gelap + aksen oranye
         f_hdr = tk.Frame(dlg, bg="#0f172a", padx=18, pady=12)
-        f_hdr.pack(fill=tk.X)
+        f_hdr.pack(fill=tk.X, side=tk.TOP)
         tk.Label(
             f_hdr, text=tr("dlg_printer_wait_title"),
             font=("Segoe UI", 11, "bold"), fg="#ffffff", bg="#0f172a"
@@ -8510,7 +8671,11 @@ class OmegaBatchApp:
             f_hdr, text=tr("dlg_printer_wait_sub"),
             font=("Segoe UI", 8), fg="#cbd5e1", bg="#0f172a"
         ).pack(anchor="w", pady=(2, 0))
-        tk.Frame(dlg, bg="#ea580c", height=3).pack(fill=tk.X)
+        tk.Frame(dlg, bg="#ea580c", height=3).pack(fill=tk.X, side=tk.TOP)
+
+        # Footer — WAJIB di-pack SEBELUM f_body agar tidak terpotong di DPI 125%/150% (ver8.4)
+        f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=10, highlightthickness=1, highlightbackground="#e2e8f0")
+        f_btns.pack(fill=tk.X, side=tk.BOTTOM)
 
         # Body
         f_body = tk.Frame(dlg, bg="#ffffff", padx=18, pady=14)
@@ -8544,10 +8709,6 @@ class OmegaBatchApp:
             font=("Segoe UI", 8, "italic"), fg="#64748b", bg="#ffffff",
             anchor="w", justify="left", wraplength=500
         ).pack(fill=tk.X)
-
-        # Footer (hanya tombol darurat Force Stop berotorisasi Admin)
-        f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=10, highlightthickness=1, highlightbackground="#e2e8f0")
-        f_btns.pack(fill=tk.X, side=tk.BOTTOM)
 
         def _close_modal():
             state["done"] = True
@@ -8655,6 +8816,13 @@ class OmegaBatchApp:
         dlg.stop_event = stop_ev
         dlg._is_syncing_stage = False
         self._printer_reconnect_modal = dlg
+        self._auto_fit_and_center_dialog(dlg, 540, 305)
+        try:
+            dlg.deiconify()
+            dlg.lift()
+            dlg.grab_set()
+        except Exception:
+            pass
 
         threading.Thread(target=_poll_reconnect_worker, daemon=True).start()
         return dlg
@@ -8726,28 +8894,16 @@ class OmegaBatchApp:
             next_sku = str(nxt.get("sku", nxt.get("SKU", "-")) or "-")
 
         dlg = tk.Toplevel(self.root)
+        dlg.withdraw()
         dlg.title(tr("dlg_checkpoint_title"))
-        dlg.geometry("590x410")
         dlg.resizable(False, False)
         dlg.configure(bg="#ffffff")
         dlg.transient(self.root)
-        try:
-            dlg.grab_set()
-        except Exception:
-            pass
         dlg.protocol("WM_DELETE_WINDOW", lambda: None)
-
-        try:
-            dlg.update_idletasks()
-            x = self.root.winfo_x() + (self.root.winfo_width() // 2) - 295
-            y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 205
-            dlg.geometry(f"+{x}+{y}")
-        except Exception:
-            pass
 
         # Header
         f_hdr = tk.Frame(dlg, bg="#0f172a", padx=18, pady=12)
-        f_hdr.pack(fill=tk.X)
+        f_hdr.pack(fill=tk.X, side=tk.TOP)
         tk.Label(
             f_hdr, text=tr("dlg_checkpoint_title"),
             font=("Segoe UI", 11, "bold"), fg="#ffffff", bg="#0f172a"
@@ -8759,7 +8915,11 @@ class OmegaBatchApp:
             f_hdr, text=sub_meta,
             font=("Segoe UI", 8), fg="#94a3b8", bg="#0f172a"
         ).pack(anchor="w", pady=(2, 0))
-        tk.Frame(dlg, bg="#16a34a", height=3).pack(fill=tk.X)
+        tk.Frame(dlg, bg="#16a34a", height=3).pack(fill=tk.X, side=tk.TOP)
+
+        # Footer Buttons — WAJIB di-pack SEBELUM f_body agar tidak terpotong di DPI 125%/150% (ver8.4)
+        f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=12, highlightthickness=1, highlightbackground="#e2e8f0")
+        f_btns.pack(fill=tk.X, side=tk.BOTTOM)
 
         # Body
         f_body = tk.Frame(dlg, bg="#ffffff", padx=18, pady=12)
@@ -8803,10 +8963,6 @@ class OmegaBatchApp:
             text="SOP Fisik: Keluarkan kardus yang masih berada di antara Head Printer & Scanner (jika sudah terlanjur tercetak) sebelum melanjutkan.",
             font=("Segoe UI", 8), fg="#78350f", bg="#fffbeb", anchor="w", justify="left", wraplength=520
         ).pack(fill=tk.X, pady=(2, 0))
-
-        # Footer Buttons
-        f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=12, highlightthickness=1, highlightbackground="#e2e8f0")
-        f_btns.pack(fill=tk.X, side=tk.BOTTOM)
 
         def _do_autostop():
             if not self.require_admin_authorization("Tutup Sesi Terhenti & Jadikan UNUSED (Auto-Stop)", parent=dlg):
@@ -8853,6 +9009,13 @@ class OmegaBatchApp:
         dlg.btn_resume = btn_resume
         dlg.btn_autostop = btn_autostop
         self._last_checkpoint_choice_dlg = dlg
+        self._auto_fit_and_center_dialog(dlg, 590, 420)
+        try:
+            dlg.deiconify()
+            dlg.lift()
+            dlg.grab_set()
+        except Exception:
+            pass
 
     def resume_batch_from_checkpoint(self, session: dict):
         """
@@ -10712,6 +10875,11 @@ class OmegaBatchApp:
                 self.btn_petani_sec_vis.config(text=tr("btn_hide_key") if self.var_show_petani_secret.get() else tr("btn_show_key"))
             if hasattr(self, 'btn_test_petani_api'): self.btn_test_petani_api.config(text=tr("btn_test_petani_api"))
             if hasattr(self, 'btn_save_petani_api'): self.btn_save_petani_api.config(text=tr("btn_save_cfg"))
+            if hasattr(self, 'btn_save_scanner_cfg'): self.btn_save_scanner_cfg.config(text=tr("btn_save_cfg"))
+            if hasattr(self, 'btn_save_modbus_cfg'): self.btn_save_modbus_cfg.config(text=tr("btn_save_cfg"))
+            if hasattr(self, 'btn_save_all_cfg'): self.btn_save_all_cfg.config(text=tr("btn_save_all_cfg"))
+            if hasattr(self, 'lbl_cfg_sticky_hint'): self.lbl_cfg_sticky_hint.config(text=tr("cfg_sticky_hint"))
+            self._update_config_save_badge()
 
             # Tab 5: Master Settings
             if hasattr(self, 'lbl_master_title'): self.lbl_master_title.config(text=tr("master_title"))
@@ -10962,8 +11130,11 @@ class OmegaBatchApp:
         if messagebox.askokcancel("Keluar", "Tutup Aplikasi dan Matikan Server?"):
             self.cancel_warmup_lock()
             try:
-                self.save_hardware_config(show_msg=False)
-            except Exception: pass
+                saved_ok = self.save_hardware_config(show_msg=False)
+                if not saved_ok:
+                    self.log_msg("[CONFIG WARNING] Gagal menyimpan data/config.json saat menutup aplikasi.")
+            except Exception as e_cls_cfg:
+                self.log_msg(f"[CONFIG ERROR] Exception saat menyimpan konfigurasi saat keluar: {e_cls_cfg}")
             if getattr(self, 'current_judgments', 0) > 0 and not getattr(self, 'batch_completed', False):
                 self.save_current_checkpoint()
             self.is_io_running = False

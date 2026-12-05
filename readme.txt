@@ -1,6 +1,6 @@
 ========================================================================
 INFORMASI RILIS PERANGKAT LUNAK
-OMEGA MX - BATCH PRINTING & QC SYSTEM (Versi 8.3 Release)
+OMEGA MX - BATCH PRINTING & QC SYSTEM (Versi 8.4 Release)
 ========================================================================
 
 Terima kasih telah memilih solusi otomasi industri dari PT SMARTEK SISTEM INOVASI.
@@ -11,7 +11,9 @@ dirancang khusus untuk mengelola produksi Batch Printing menggunakan
 Thermal Inkjet Omega MX, terintegrasi langsung dengan Dual Scanner Keyence (QC Judgement),
 API Petani App (Printer Benderang), dan sistem Modbus I/O (Pusher Rejection, Interlock, & Tower Lamp).
 
-2. FITUR UNGGULAN DI VERSI 8.3 (UPDATE 2026)
+2. FITUR UNGGULAN DI VERSI 8.4 (UPDATE 2026)
+- [FIX v8.4] Perbaikan Layout Modal Popup Anti-Terpotong (DPI 125%/150%): Seluruh dialog modal (Otorisasi Supervisor/Admin, Tarik Data Batch API Petani App, Modal Reconnect Printer, Pilihan Checkpoint, Alarm Hardware, Ubah Password, Finalisasi, & Sinkronisasi) kini me-pack bar tombol footer sebelum konten body serta memakai auto-fit tinggi dinamis sehingga tombol aksi tidak pernah tergencet atau terpotong pada semua skala tampilan Windows.
+- [NEW v8.4] Sticky Save Bar & Hardening Penyimpanan Konfigurasi: Menambahkan Sticky Save Bar 'Simpan Semua Konfigurasi' yang selalu terlihat di bagian atas Tab Koneksi lengkap dengan badge indikator live ('Ada perubahan belum disimpan' vs 'Tersimpan (HH:MM:SS)'), tombol Simpan langsung di section Dual Scanner (Scan Pairing) & Modbus I/O (Pusher Delay/Pulse), serta sanitasi & isolasi error per-field pada load/save config.json agar Scan Pairing dan Pusher Pulse tidak pernah balik ke default saat restart.
 - [NEW v8.3] Ketahanan Hitungan 3x FAILED Lintas PAUSE/RESUME & Checkpoint Recovery: Counter FAILED beruntun (< 3) beserta status MISMATCH tetap dipertahankan saat operator melakukan PAUSE -> RESUME manual maupun saat melanjutkan batch pasca mati listrik (Checkpoint Resume), sehingga skenario FAILED #1 -> FAILED #2 -> PAUSE -> RESUME -> FAILED #3 tetap wajib memicu alarm 3x FAILED (Coil O5). Counter hanya direset saat ada kardus PASS, validasi popup 3x FAILED selesai, Sinkronisasi Printer / koreksi antrean, atau mulai batch baru.
 - [NEW v8.3] Penanganan Rapi 3x FAILED pada Kupon Terakhir Batch: Jika 3x FAILED terjadi tepat pada kupon terakhir batch, sistem menahan Finalisasi Batch selama alarm O5 aktif dan menampilkan popup inspeksi fisik 3 kardus terakhir (tanpa menawarkan Resync/RESUME), lalu melepas O5 dan menjalankan Finalisasi Batch secara berurutan setelah otorisasi Admin.
 - [NEW v8.2] Checkpoint Recovery & Resume Pasca Mati Listrik / Crash: Saat aplikasi menyala kembali setelah mati listrik atau tertutup mendadak, popup pilihan checkpoint memungkinkan operator langsung memilih 'Lanjutkan Batch (Resume Checkpoint)' untuk memulihkan tampilan halaman Cetak QR persis sebelum off (riwayat judgment TERAKHIR, TOTAL PASS/FAILED, progress %, dan kupon lanjutan #N+1) tanpa upload ulang, atau 'Tutup Batch & Jadikan UNUSED (Auto-Stop)' berotorisasi Admin.
@@ -43,4 +45,4 @@ Developer  : WLDN & Tim Otomasi
 Perusahaan : PT SMARTEK SISTEM INOVASI
 Website    : http://www.smartek.co.id/
 
-Selamat menggunakan Omega MX System V8.3!
+Selamat menggunakan Omega MX System V8.4!
