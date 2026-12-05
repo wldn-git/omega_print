@@ -6717,7 +6717,7 @@ class OmegaBatchApp:
                 else:
                     mfd_payload = f"MFD|SKU01:{txt_sku}|QRC02:{txt_qr}|MAT03:{txt_mat}"
                     send_success = False
-                    max_retries = 3
+                    max_retries = 2
 
                     for attempt in range(1, max_retries + 1):
                         if getattr(self, 'stop_requested', False):
@@ -6731,7 +6731,7 @@ class OmegaBatchApp:
                             self.log_msg(f"[PRINTER] Upaya {attempt}/{max_retries} kirim No.{item_no} gagal ({err_detail}). Menghubungkan ulang...")
                             time.sleep(float(getattr(self, '_mfd_retry_delay', 1.0)))
 
-                    # Jika tetap gagal setelah 3x percobaan: Auto-Pause + Modal Blocking Auto-Reconnect & Resync Buffer (ver8.2)
+                    # Jika tetap gagal setelah 2x percobaan (4x upaya TCP): Auto-Pause + Modal Blocking Auto-Reconnect & Resync Buffer (ver8.4)
                     if not send_success:
                         if getattr(self, 'stop_requested', False):
                             break

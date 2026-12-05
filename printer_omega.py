@@ -136,12 +136,10 @@ class OmegaPrinter:
                 except Exception:
                     pass
 
-                # Timeout koneksi & komunikasi dinaikkan ke 4.0s agar toleran terhadap beban mikrokontroler printer
-                s.settimeout(4.0)
+                # Timeout koneksi & komunikasi 2.5s agar deteksi putus tengah batch cepat (~12-13 dtk untuk max_retries=2) - ver8.4
+                s.settimeout(2.5)
                 s.connect((ip, port))
 
-                # Bersihkan greeting awal dengan timeout singkat (0.3s) agar tidak blocking lama
-                s.settimeout(0.3)
                 # Bersihkan greeting awal ("SERVER CONNECTED") dengan timeout singkat (0.4s) agar buffer bersih
                 s.settimeout(0.4)
                 try:
@@ -149,7 +147,6 @@ class OmegaPrinter:
                 except Exception:
                     pass
                 s.settimeout(2.5)
-                s.settimeout(4.0)
 
                 self.sock = s
                 self.current_ip = ip
@@ -210,7 +207,6 @@ class OmegaPrinter:
             if self.sock:
                 self.sock.setblocking(True)
                 self.sock.settimeout(2.5)
-                self.sock.settimeout(4.0)
 
     def send_and_read(self, ip, port, message):
         """Kirim perintah ke Omega menggunakan persistent socket dengan auto-recovery/reconnect (Pola ver3.0)"""
