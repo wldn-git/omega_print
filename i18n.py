@@ -84,7 +84,7 @@ TRANSLATIONS = {
         "col_rejected_select": "Pilih",
         "btn_select_all_unused": "Pilih Semua UNUSED ({count})",
         "btn_deselect_all_unused": "Batal Pilih UNUSED ({count})",
-        "btn_reuse_unused": "REUSE UNUSED ({count})",
+        "btn_reuse_unused": "Gunakan Kembali UNUSED ({count})",
         "confirm_reuse_title": "Konfirmasi REUSE Kupon UNUSED",
         "confirm_reuse_body": "Anda akan menggunakan ulang (REUSE) {count} kupon berstatus UNUSED ke antrean master cetak.\n\nKunci riwayat duplikasi UNUSED untuk kupon terpilih akan dilepas (arsip laporan Excel lama tetap utuh).\n\nApakah kupon ini benar-benar ingin di-REUSE?",
         "msg_reuse_success_title": "REUSE Berhasil",
