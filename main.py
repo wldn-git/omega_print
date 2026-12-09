@@ -481,6 +481,7 @@ class OmegaBatchApp:
         self.interlock_alarm_active = False
         self.pusher_delay_var = tk.StringVar(value="2000") # Default 2000 ms (tunda tempuh 50cm ke pusher 80cm)
         self.pusher_pulse_var = tk.StringVar(value="500")  # Default 500 ms durasi pulsa dorong solenoid DO 0
+        self.pass_pulse_var = tk.StringVar(value="800")    # Default 800 ms durasi pulsa sinyal PASS (DO 6 / O6) tanpa delay (ver8.5)
 
         # Variabel Checkpoint & Recovery Batch (Solusi 5)
         self.resumed_checkpoint = None
@@ -4855,7 +4856,7 @@ class OmegaBatchApp:
         watched_attrs = [
             'ip_addr', 'ip_port', 'com_port', 'baudrate',
             'scanner1_ip', 'scanner1_port', 'scanner2_ip', 'scanner2_port',
-            'dual_scan_timeout_var', 'pusher_delay_var', 'pusher_pulse_var',
+            'dual_scan_timeout_var', 'pusher_delay_var', 'pusher_pulse_var', 'pass_pulse_var',
             'modbus_role', 'modbus_ip', 'modbus_port', 'modbus_com', 'modbus_baud',
             'modbus_databits', 'modbus_parity', 'modbus_stopbits', 'modbus_serial_mode',
             'slave_id', 'petani_base_url', 'petani_printer_key', 'petani_printer_secret', 'petani_timeout'
@@ -4887,6 +4888,7 @@ class OmegaBatchApp:
                 ("dual_scan_timeout", "dual_scan_timeout_var"),
                 ("pusher_delay", "pusher_delay_var"),
                 ("pusher_pulse", "pusher_pulse_var"),
+                ("pass_pulse", "pass_pulse_var"),
                 ("modbus_role", "modbus_role"),
                 ("modbus_ip", "modbus_ip"),
                 ("modbus_port", "modbus_port"),
@@ -4968,6 +4970,8 @@ class OmegaBatchApp:
         if not ok2: return False
         pusher_pulse_s, ok3 = _clean_int_str(self.pusher_pulse_var, "pusher_pulse", "500", "Pusher Pulse (ms)", min_val=50)
         if not ok3: return False
+        pass_pulse_s, ok3b = _clean_int_str(self.pass_pulse_var, "pass_pulse", "800", "PASS Pulse (ms)", min_val=50)
+        if not ok3b: return False
         petani_timeout_s, ok4 = _clean_int_str(self.petani_timeout, "petani_timeout", "10", "Timeout API Petani (dtk)", min_val=1)
         if not ok4: return False
 
@@ -4996,6 +5000,7 @@ class OmegaBatchApp:
             "dual_scan_timeout": dual_timeout_s,
             "pusher_delay": pusher_delay_s,
             "pusher_pulse": pusher_pulse_s,
+            "pass_pulse": pass_pulse_s,
             "modbus_mode": self.modbus_mode.get() if hasattr(self, 'modbus_mode') else cfg.get("modbus_mode", "TCP"),
             "modbus_role": self._safe_get_str_var(self.modbus_role, cfg.get("modbus_role", "Server (Opsi B: PLC TCPMDR/W)")) if hasattr(self, 'modbus_role') else "Server (Opsi B: PLC TCPMDR/W)",
             "modbus_ip": self._safe_get_str_var(self.modbus_ip, cfg.get("modbus_ip", "127.0.0.1")),
@@ -5023,7 +5028,7 @@ class OmegaBatchApp:
         if show_msg:
             if success:
                 messagebox.showinfo("OK", "Seluruh konfigurasi (Printer, Scanner, Scan Pairing, Pusher Delay/Pulse, Modbus, & API) berhasil disimpan ke data/config.json!", parent=self.root)
-                self.log_msg(f"Konfigurasi berhasil disimpan ke data/config.json (Pairing={dual_timeout_s}ms, Delay={pusher_delay_s}ms, Pulse={pusher_pulse_s}ms).")
+                self.log_msg(f"Konfigurasi berhasil disimpan ke data/config.json (Pairing={dual_timeout_s}ms, Delay={pusher_delay_s}ms, PusherPulse={pusher_pulse_s}ms, PassPulse={pass_pulse_s}ms).")
             else:
                 messagebox.showerror("Error", "Gagal menyimpan konfigurasi ke data/config.json. Pastikan aplikasi memiliki izin tulis pada folder data/.", parent=self.root)
         return success
@@ -5203,9 +5208,9 @@ class OmegaBatchApp:
         self.modbus_settings_container = ttk.Frame(self.io_frame)
         self.modbus_settings_container.pack(fill=tk.X, pady=6)
         
-        # Area Tombol Aksi I/O (Start Monitor & Test)
+        # Area Tombol Aksi I/O (Baris 1: Start Monitor & Uji Sinyal O0 / O1 / O6 - ver8.5)
         action_bar = ttk.Frame(self.io_frame)
-        action_bar.pack(fill=tk.X, pady=(2, 8))
+        action_bar.pack(fill=tk.X, pady=(2, 4))
 
         self.btn_io_connect = ttk.Button(action_bar, text=tr("btn_start_io"), command=self.toggle_io_monitoring)
         self.btn_io_connect.pack(side=tk.LEFT, padx=(0, 5))
@@ -5216,15 +5221,27 @@ class OmegaBatchApp:
         self.btn_test_alarm = ttk.Button(action_bar, text=tr("btn_test_alarm"), command=self.manual_test_alarm)
         self.btn_test_alarm.pack(side=tk.LEFT, padx=5)
 
-        self.lbl_pusher_delay = ttk.Label(action_bar, text=tr("lbl_pusher_delay"))
-        self.lbl_pusher_delay.pack(side=tk.LEFT, padx=(15, 2))
-        ttk.Entry(action_bar, textvariable=self.pusher_delay_var, width=6).pack(side=tk.LEFT, padx=2)
+        self.btn_test_pass = ttk.Button(action_bar, text=tr("btn_test_pass"), command=self.manual_test_pass_signal)
+        self.btn_test_pass.pack(side=tk.LEFT, padx=5)
 
-        self.lbl_pusher_pulse = ttk.Label(action_bar, text=tr("lbl_pusher_pulse"))
-        self.lbl_pusher_pulse.pack(side=tk.LEFT, padx=(8, 2))
-        ttk.Entry(action_bar, textvariable=self.pusher_pulse_var, width=5).pack(side=tk.LEFT, padx=2)
-        self.btn_save_modbus_cfg = ttk.Button(action_bar, text=tr("btn_save_cfg"), command=lambda: self.save_hardware_config(show_msg=True))
-        self.btn_save_modbus_cfg.pack(side=tk.LEFT, padx=(8, 2))
+        # Area Parameter Timing Pulsa (Baris 2: Pusher Delay, Pusher Pulse, PASS Pulse, Simpan - ver8.5)
+        timing_bar = ttk.Frame(self.io_frame)
+        timing_bar.pack(fill=tk.X, pady=(2, 8))
+
+        self.lbl_pusher_delay = ttk.Label(timing_bar, text=tr("lbl_pusher_delay"))
+        self.lbl_pusher_delay.pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Entry(timing_bar, textvariable=self.pusher_delay_var, width=6).pack(side=tk.LEFT, padx=2)
+
+        self.lbl_pusher_pulse = ttk.Label(timing_bar, text=tr("lbl_pusher_pulse"))
+        self.lbl_pusher_pulse.pack(side=tk.LEFT, padx=(12, 2))
+        ttk.Entry(timing_bar, textvariable=self.pusher_pulse_var, width=5).pack(side=tk.LEFT, padx=2)
+
+        self.lbl_pass_pulse = ttk.Label(timing_bar, text=tr("lbl_pass_pulse"))
+        self.lbl_pass_pulse.pack(side=tk.LEFT, padx=(12, 2))
+        ttk.Entry(timing_bar, textvariable=self.pass_pulse_var, width=5).pack(side=tk.LEFT, padx=2)
+
+        self.btn_save_modbus_cfg = ttk.Button(timing_bar, text=tr("btn_save_cfg"), command=lambda: self.save_hardware_config(show_msg=True))
+        self.btn_save_modbus_cfg.pack(side=tk.LEFT, padx=(12, 2))
 
         # --- PEMETAAN DAN DESKRIPSI ALAMAT I/O (DI / DO) ---
         self.lf_io_mapping = ttk.LabelFrame(self.io_frame, text=tr("conn_io_map_group"), padding="10")
@@ -5262,7 +5279,8 @@ class OmegaBatchApp:
             ("O2", "00003", "do2_title", "do2_desc"),
             ("O3", "00004", "do3_title", "do3_desc"),
             ("O4", "00005", "do4_title", "do4_desc"),
-            ("O5", "00006", "do5_title", "do5_desc")
+            ("O5", "00006", "do5_title", "do5_desc"),
+            ("O6", "00007", "do6_title", "do6_desc")
         ]
 
         for code, addr, t_key, d_key in di_data:
@@ -6227,6 +6245,7 @@ class OmegaBatchApp:
 
         if not getattr(self, 'pause_requested', False):
             self.pause_requested = True
+            self._clear_pending_dual_scan()
             self.log_msg("-> [PAUSE] Operator menjeda pengiriman batch printing...")
             if not self.is_simulation.get():
                 self.send_and_read("STOP")
@@ -6740,6 +6759,7 @@ class OmegaBatchApp:
                                 self._spool_idx = idx
                         self.printer_connected = False
                         self.pause_requested = True
+                        self._clear_pending_dual_scan()
                         self.log_msg(f"[ALARM PRINTER] Komunikasi ke printer terputus pada data No.{item_no}! Batch otomatis di-PAUSE dan menunggu printer terhubung kembali...")
 
                         reconnect_done_ev = threading.Event()
@@ -7127,12 +7147,49 @@ class OmegaBatchApp:
                 pass
             self._dual_scan_timer_id = None
 
+    def _clear_pending_dual_scan(self):
+        """Membatalkan timer pairing dan mengosongkan buffer setengah-bacaan scanner saat masuk PAUSE/STOP/ALARM (ver8.5)."""
+        try:
+            self._cancel_dual_scan_timer()
+        except Exception:
+            pass
+        self.current_box_scans = {"side1": None, "side2": None}
+
+    def is_accepting_qc_scan(self):
+        """
+        Interlock Scanner (ver8.5): Hanya mengizinkan nilai scanner masuk ke judgement QC
+        ketika mesin benar-benar berada pada status RUNNING aktif.
+        Mengembalikan tuple (allowed: bool, state_label: str).
+        """
+        if getattr(self, 'interlock_alarm_active', False):
+            return False, "ALARM (E-STOP)"
+        if getattr(self, 'cascade_warning_active', False):
+            return False, "ALARM (3x FAILED)"
+        if getattr(self, '_printer_reconnect_active', False):
+            return False, "RECONNECT PRINTER"
+        if getattr(self, 'is_resyncing_printer', False):
+            return False, "RESYNC PRINTER"
+        if getattr(self, 'stop_requested', False):
+            return False, "STOPPED"
+        if getattr(self, 'batch_completed', False):
+            return False, "COMPLETED"
+        if getattr(self, 'pause_requested', False):
+            return False, "PAUSED"
+        if not getattr(self, 'is_printing', False):
+            return False, "READY"
+        return True, "RUNNING"
+
     def _on_dual_scan_timeout(self):
         """
         Dipanggil saat salah satu scanner membaca barcode namun scanner sisi pasangannya
         tidak merespons dalam batas waktu timeout pairing (mencegah deadlock & cross-matching).
         """
         self._dual_scan_timer_id = None
+        can_accept, state_lbl = self.is_accepting_qc_scan()
+        if not can_accept:
+            self.current_box_scans = {"side1": None, "side2": None}
+            self.log_msg(f"[SCAN INTERLOCK] Timer dual-scan dibatalkan karena status {state_lbl}.")
+            return
         if not self.waiting_queue:
             self.current_box_scans = {"side1": None, "side2": None}
             return
@@ -7172,7 +7229,14 @@ class OmegaBatchApp:
         else:
             self.last_scan_result2.set(scanned_text)
             
-        # 2. Logika QC jika ada box di queue
+        # 2. Interlock Scanner (ver8.5): Blokir masuk ke QC / waiting_queue jika status BUKAN RUNNING aktif
+        can_accept, state_lbl = self.is_accepting_qc_scan()
+        if not can_accept:
+            self._clear_pending_dual_scan()
+            self.log_msg(f"[SCAN INTERLOCK] Scanner {scanner_id} ({side_name}) menerima '{scanned_text}' saat status {state_lbl} -> Diabaikan (sequence terlindungi).")
+            return
+
+        # 3. Logika QC jika ada box di queue
         if not self.waiting_queue: 
             self.log_msg(f"SCANNER {scanner_id} ({side_name}) IDLE: '{scanned_text}'")
             return
@@ -7337,6 +7401,8 @@ class OmegaBatchApp:
                 self.table_items_data[item_id]['status_args'] = {}
                 self.table_items_data[item_id]['r1'] = s1_str
                 self.table_items_data[item_id]['r2'] = s2_str
+            # Kirim sinyal pulsa PASS di Modbus O6 (DO 6 / 00007) seketika tanpa pusher_delay (ver8.5)
+            self.trigger_pass_signal(box_no)
         else:
             self.count_ng += 1 
             self.consecutive_ng_count += 1
@@ -7873,6 +7939,7 @@ class OmegaBatchApp:
             has_mismatch = bool(getattr(self, 'consecutive_ng_has_mismatch', False))
 
         self.cascade_warning_active = True
+        self._clear_pending_dual_scan()
         if is_last_coupon:
             self._pending_finalize_after_cascade = True
         self.set_system_status("ALARM")
@@ -9598,6 +9665,125 @@ class OmegaBatchApp:
         except Exception as e:
             self.log_msg(f"ERROR saat memicu rejector: {e}")
 
+    def trigger_pass_signal(self, box_no):
+        """Memicu sinyal pulsa PASS di Modbus DO 6 (O6 / 00007) seketika tanpa pusher_delay (ver8.5)."""
+        self.log_msg(f"-> Kardus No.{box_no} (PASS): Memicu sinyal PASS DO 6 seketika setelah judgement.")
+        self._execute_pass_signal()
+
+    def _execute_pass_signal(self):
+        """Mengirim pulsa PASS Signal ke Modbus DO 6 (Coil 6 / 00007) sesuai durasi PASS Pulse (default 800 ms, tanpa delay)."""
+        slave = self._safe_get_int_var(self.slave_id, default=1)
+        try:
+            pulse_sec = float(self.pass_pulse_var.get().strip()) / 1000.0
+            if pulse_sec <= 0:
+                pulse_sec = 0.8
+        except Exception:
+            pulse_sec = 0.8
+
+        # Visual feedback langsung di GUI LED (DO 6 PASS Signal - Hijau)
+        if hasattr(self, 'do_leds') and len(self.do_leds) >= 7:
+            self.do_leds[6].config(bg="#16a34a")
+            try:
+                self.root.after(int(pulse_sec * 1000) if pulse_sec > 0.5 else 600, lambda: [
+                    self.do_leds[6].config(bg="grey")
+                ])
+            except Exception:
+                pass
+
+        mode = self.modbus_mode.get()
+        is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
+        is_sim = self.check_is_simulation()
+        tag_str = "[SIMULASI] " if is_sim else "[AKTUAL] "
+        self.log_msg(f"-> {tag_str}PASS SIGNAL ({mode}{' Server' if is_server else ''})! Memicu Modbus DO 6 ({pulse_sec}s)...")
+
+        def _on_pass_done(ok, msg):
+            if not ok:
+                self.log_msg(f"[PERINGATAN PASS SIGNAL] Gagal memicu Modbus DO 6 (O6)! ({msg})")
+
+        try:
+            if is_server:
+                self.modbus.server_pulse_do(address=6, duration=pulse_sec, on_complete=_on_pass_done)
+            elif mode == "TCP":
+                ip = self.modbus_ip.get()
+                port = self.modbus_port.get()
+                self.modbus.pulse_coil_tcp(ip, port, address=6, duration=pulse_sec, slave_id=slave, on_complete=_on_pass_done)
+            else:
+                com = self.modbus_com.get()
+                baud = self.modbus_baud.get()
+                parity = self.modbus_parity.get()
+                stopbits = self.modbus_stopbits.get()
+                databits = self.modbus_databits.get()
+                self.modbus.pulse_coil_rtu(com, baud, parity, stopbits, databits, address=6, duration=pulse_sec, slave_id=slave, on_complete=_on_pass_done)
+        except Exception as e:
+            self.log_msg(f"ERROR saat memicu PASS Signal (DO 6): {e}")
+
+    def manual_test_pass_signal(self):
+        """Tombol uji coba manual PASS Signal (DO 6 / O6 / 00007) langsung ke Modbus (ver8.5)."""
+        mode = self.modbus_mode.get()
+        slave = self._safe_get_int_var(self.slave_id, default=1)
+        is_server = (mode == "TCP" and hasattr(self, 'modbus_role') and self.modbus_role.get().startswith("Server"))
+        try:
+            pulse_sec = float(self.pass_pulse_var.get().strip()) / 1000.0
+            if pulse_sec <= 0:
+                pulse_sec = 0.8
+        except Exception:
+            pulse_sec = 0.8
+        self.log_msg(f"-> [TEST MANUAL] Menguji pulsa Coil Modbus (DO 6 PASS Signal, {pulse_sec}s) ke mode {mode}{' Server' if is_server else ''}...")
+
+        if hasattr(self, 'do_leds') and len(self.do_leds) >= 7:
+            self.do_leds[6].config(bg="#16a34a")
+            try:
+                self.root.after(int(pulse_sec * 1000) if pulse_sec > 0.5 else 600, lambda: self.do_leds[6].config(bg="grey"))
+            except Exception:
+                pass
+
+        success = False
+        msg = ""
+        try:
+            if is_server:
+                if not self.modbus.is_tcp_server_running():
+                    port = self.modbus_port.get()
+                    ok_srv, msg_srv = self.modbus.start_tcp_server(port)
+                    if not ok_srv:
+                        messagebox.showerror("Gagal", f"Server Modbus gagal berjalan: {msg_srv}", parent=self.root)
+                        return
+                self.modbus.server_pulse_do(address=6, duration=pulse_sec)
+                success = True
+                msg = f"Pulsa Coil 6 (O6 / 00007 PASS Signal, {int(pulse_sec*1000)} ms) diset aktif di Server lokal port {self.modbus_port.get()}!"
+            elif mode == "TCP":
+                ip = self.modbus_ip.get()
+                port = self.modbus_port.get()
+                ok6, msg6 = self.modbus.write_coil_tcp(ip, port, address=6, value=True, slave_id=slave)
+                def _turn_off_6():
+                    time.sleep(pulse_sec)
+                    self.modbus.write_coil_tcp(ip, port, address=6, value=False, slave_id=slave)
+                threading.Thread(target=_turn_off_6, daemon=True).start()
+                success = ok6
+                msg = msg6 if not ok6 else f"Pulsa Coil 6 (O6 / 00007 PASS Signal, {int(pulse_sec*1000)} ms) berhasil dikirim!"
+            else:
+                com = self.modbus_com.get()
+                baud = self.modbus_baud.get()
+                parity = self.modbus_parity.get()
+                stopbits = self.modbus_stopbits.get()
+                databits = self.modbus_databits.get()
+                ok6, msg6 = self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=6, value=True, slave_id=slave)
+                def _turn_off_rtu_6():
+                    time.sleep(pulse_sec)
+                    self.modbus.write_coil_rtu(com, baud, parity, stopbits, databits, address=6, value=False, slave_id=slave)
+                threading.Thread(target=_turn_off_rtu_6, daemon=True).start()
+                success = ok6
+                msg = msg6 if not ok6 else f"Pulsa Coil 6 (O6 / 00007 PASS Signal, {int(pulse_sec*1000)} ms) berhasil dikirim via RTU!"
+        except Exception as e:
+            success = False
+            msg = str(e)
+
+        if success:
+            self.log_msg(f"   [OK] {msg}")
+            messagebox.showinfo("Test PASS Signal (O6)", msg, parent=self.root)
+        else:
+            self.log_msg(f"   [GAGAL] {msg}")
+            messagebox.showerror("Gagal Test PASS Signal (O6)", f"Gagal mengirim pulsa DO 6: {msg}", parent=self.root)
+
     def manual_test_rejector(self):
         """Tombol uji coba manual FAIL Signal (DO 0) langsung ke Modbus"""
         mode = self.modbus_mode.get()
@@ -10112,16 +10298,16 @@ class OmegaBatchApp:
                     # 3. Baca DI 0..5 dari coils 10..15 (yang ditulis oleh Haiwell TCPMDW)
                     success, di_bits, err = self.modbus.server_get_di_coils(start_address=10, count=6)
                     if success:
-                        do_bits = [self.modbus.server_get_coil(i) for i in range(6)]
+                        do_bits = [self.modbus.server_get_coil(i) for i in range(7)]
                     else:
-                        do_bits = [False] * 6
+                        do_bits = [False] * 7
                 elif mode == "TCP":
                     success, di_bits, do_bits, err = self.modbus.read_io_tcp(
-                        ip, port, slave, di_count=6, do_count=6
+                        ip, port, slave, di_count=6, do_count=7
                     )
                 else:
                     success, di_bits, do_bits, err = self.modbus.read_io_rtu(
-                        com, baud, parity, stopbits, databits, slave, di_count=6, do_count=6
+                        com, baud, parity, stopbits, databits, slave, di_count=6, do_count=7
                     )
                     
                 if success:
@@ -10265,6 +10451,7 @@ class OmegaBatchApp:
                 if getattr(self, 'is_printing', False):
                     self.log_msg("[ALARM INTERLOCK] E-Stop Aktif / Tekanan Angin Drop (DI 3 ON)! Batch di-PAUSE otomatis & Konveyor STOP.")
                     self.pause_requested = True
+                    self._clear_pending_dual_scan()
                     self._sync_pause_button_ui()
                 else:
                     self.log_msg("[ALARM INTERLOCK] E-Stop Aktif (DI 3 ON)! Status sistem ALARM & Tombol Mulai Cetak dikunci.")
@@ -10293,6 +10480,7 @@ class OmegaBatchApp:
                 if getattr(self, 'is_printing', False):
                     if not getattr(self, 'pause_requested', False):
                         self.pause_requested = True
+                        self._clear_pending_dual_scan()
                         self.log_msg("-> [PANEL FISIK PLC] Tombol STOP ditekan (DI 4 ON)! Sistem di-PAUSE otomatis & Konveyor STOP.")
                         self._sync_pause_button_ui()
                         self._sync_conveyor_permissive()
@@ -10324,8 +10512,9 @@ class OmegaBatchApp:
                 self.last_sensor_fall_time = now
                 self.log_msg("-> [SENSOR SCANNER] Ekor kardus lepas dari area scanner (sudah tidak terdeteksi).")
 
-                # Watchdog Scanner (T2): Jika kardus fisik lepas dari scanner tapi kedua scanner tidak membaca apa pun (No Read)
-                if getattr(self, 'is_printing', False) and self.waiting_queue:
+                # Watchdog Scanner (T2) dengan Interlock Scanner (ver8.5): Hanya aktif saat status RUNNING
+                can_accept_wd, _ = self.is_accepting_qc_scan()
+                if can_accept_wd and self.waiting_queue:
                     s1 = self.current_box_scans.get("side1")
                     s2 = self.current_box_scans.get("side2")
                     if s1 is None and s2 is None:
@@ -10363,6 +10552,7 @@ class OmegaBatchApp:
             "#10b981", # DO 3: Good Signal (Hijau)
             "#ffcc00", # DO 4: Heartbeat Server/PC (Kuning Emas)
             "#ea580c", # DO 5: 3x FAILED Signal (Oranye Alarm)
+            "#16a34a", # DO 6: PASS Signal (Hijau Terang - ver8.5)
         ]
         for i in range(min(len(self.do_leds), len(do_bits))):
             c_on = do_colors[i] if i < len(do_colors) else "#ffcc00"
@@ -10853,8 +11043,10 @@ class OmegaBatchApp:
                 self.btn_io_connect.config(text=tr("btn_stop_io") if getattr(self, 'is_io_running', False) else tr("btn_start_io"))
             if hasattr(self, 'btn_test_reject'): self.btn_test_reject.config(text=tr("btn_test_pusher"))
             if hasattr(self, 'btn_test_alarm'): self.btn_test_alarm.config(text=tr("btn_test_alarm"))
+            if hasattr(self, 'btn_test_pass'): self.btn_test_pass.config(text=tr("btn_test_pass"))
             if hasattr(self, 'lbl_pusher_delay'): self.lbl_pusher_delay.config(text=tr("lbl_pusher_delay"))
             if hasattr(self, 'lbl_pusher_pulse'): self.lbl_pusher_pulse.config(text=tr("lbl_pusher_pulse"))
+            if hasattr(self, 'lbl_pass_pulse'): self.lbl_pass_pulse.config(text=tr("lbl_pass_pulse"))
             if hasattr(self, 'lf_io_mapping'): self.lf_io_mapping.config(text=tr("conn_io_map_group"))
             if hasattr(self, 'lbl_io_input_hdr'): self.lbl_io_input_hdr.config(text=tr("lbl_io_input_hdr"))
             if hasattr(self, 'lbl_io_output_hdr'): self.lbl_io_output_hdr.config(text=tr("lbl_io_output_hdr"))
