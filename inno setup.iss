@@ -52,9 +52,9 @@ Source: "dist\Omega_MX_System\Omega_MX_System.exe"; DestDir: "{app}"; Flags: ign
 Source: "dist\Omega_MX_System\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "dist\Omega_MX_System\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; 2. Data konfigurasi bawaan (HANYA jika belum ada di PC client agar settingan & user tidak ter-reset saat update)
-Source: "data\config.json"; DestDir: "{app}\data"; Flags: onlyifdoesntexist
-Source: "data\users.json"; DestDir: "{app}\data"; Flags: onlyifdoesntexist
+; 2. Data konfigurasi bawaan (HANYA jika belum ada & tidak pernah dihapus saat uninstall agar settingan & akun user aman saat update/install ulang)
+Source: "data\config.json"; DestDir: "{app}\data"; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "data\users.json"; DestDir: "{app}\data"; Flags: onlyifdoesntexist uninsneveruninstall
 
 ; 3. Berkas Dokumentasi & Lisensi
 Source: "readme.txt"; DestDir: "{app}"; Flags: ignoreversion
