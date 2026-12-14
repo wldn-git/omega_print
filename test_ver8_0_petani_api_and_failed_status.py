@@ -80,32 +80,55 @@ class _MockPetaniServer:
                 except Exception:
                     data = {}
 
-                pkey = self.headers.get("X-Printer-Key", "")
-                psec = self.headers.get("X-Printer-Secret", "")
+                pkey = self.headers.get("X-Client-Key", "")
+                psec = self.headers.get("X-Client-Secret", "")
                 with parent._lock:
                     parent.received_headers.append({
                         "path": self.path,
-                        "X-Printer-Key": pkey,
-                        "X-Printer-Secret": psec,
+                        "X-Client-Key": pkey,
+                        "X-Client-Secret": psec,
                     })
 
                 if not pkey or not psec:
                     return self._send_json(401, {
                         "success": False, "code": "AUTH_REQUIRED",
-                        "message": "Header X-Printer-Key dan X-Printer-Secret wajib diisi.",
+                        "message": "Header X-Client-Key dan X-Client-Secret wajib diisi.",
                         "request_id": "req-401-req"
                     })
                 if pkey != parent.expected_key or psec != parent.expected_secret:
                     return self._send_json(401, {
                         "success": False, "code": "AUTH_INVALID",
-                        "message": "Kredensial printer tidak valid.",
+                        "message": "Kredensial klien tidak valid.",
                         "request_id": "req-401-inv"
                     })
                 if not parent.printer_active:
                     return self._send_json(403, {
-                        "success": False, "code": "PRINTER_INACTIVE",
-                        "message": "Printer nonaktif.",
+                        "success": False, "code": "CLIENT_INACTIVE",
+                        "message": "Klien nonaktif.",
                         "request_id": "req-403"
+                    })
+
+                if self.path == "/api/printer/qr-file":
+                    filter_bc = str(data.get("batch_code", "")).strip()
+                    items = []
+                    for bc, bobj in parent.batches.items():
+                        if filter_bc and bc != filter_bc:
+                            continue
+                        items.append({
+                            "batch_code": bc,
+                            "material_code": bobj.get("material_code", ""),
+                            "tanggal_generate": bobj.get("tanggal_generate", ""),
+                            "total_epg": bobj.get("total_alokasi", len(bobj.get("items", []))),
+                            "file_url": f"http://127.0.0.1/api/printer/qr-file/download/{bc}",
+                            "file_expires_at": "2026-12-31 23:59:59",
+                        })
+                    return self._send_json(200, {
+                        "success": True,
+                        "code": "OK",
+                        "message": "OK",
+                        "total_batch": len(items),
+                        "items": items,
+                        "request_id": "req-qr-file-001",
                     })
 
                 if self.path == "/api/printer/coupon":

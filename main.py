@@ -1900,7 +1900,7 @@ class OmegaBatchApp:
             self.populate_po_batch_selectors()
 
     def open_petani_api_batch_dialog(self):
-        """Membuka form input Kode Batch untuk menarik kupon dari API Petani App (Printer Benderang) - ver8.0 / ver8.4"""
+        """Membuka form daftar batch 30 hari terakhir (POST /api/printer/qr-file) & tarik kupon (POST /api/printer/coupon) - API Klien v2 (ver9.0)"""
         dlg = tk.Toplevel(self.root)
         dlg.withdraw()
         dlg.title(tr("dlg_petani_api_title"))
@@ -1921,46 +1921,183 @@ class OmegaBatchApp:
         ).pack(anchor="w", pady=(2, 0))
         tk.Frame(dlg, bg="#ea580c", height=3).pack(fill=tk.X, side=tk.TOP)
 
-        # Footer buttons — WAJIB di-pack SEBELUM f_body agar tidak terpotong pada Windows DPI 125%/150% (ver8.4)
+        # Footer buttons — WAJIB di-pack SEBELUM f_body agar tidak terpotong pada Windows DPI 125%/150% (ver8.4 / ver9.0)
         f_btns = tk.Frame(dlg, bg="#f8fafc", padx=16, pady=12, highlightthickness=1, highlightbackground="#e2e8f0")
         f_btns.pack(fill=tk.X, side=tk.BOTTOM)
 
         # Body
-        f_body = tk.Frame(dlg, bg="#ffffff", padx=18, pady=14)
+        f_body = tk.Frame(dlg, bg="#ffffff", padx=18, pady=12)
         f_body.pack(fill=tk.BOTH, expand=True)
 
         b_url_disp = self.petani_base_url.get().strip() if hasattr(self, 'petani_base_url') else "https://petani-nk.com"
         tk.Label(
             f_body,
-            text=f"Endpoint: POST {b_url_disp.rstrip('/')}/api/printer/coupon",
+            text=f"Endpoint: POST {b_url_disp.rstrip('/')}/api/printer/qr-file  |  POST /api/printer/coupon",
             font=("Consolas", 8), fg="#64748b", bg="#f8fafc",
             highlightthickness=1, highlightbackground="#e2e8f0",
             padx=8, pady=4, anchor="w"
-        ).pack(fill=tk.X, pady=(0, 12))
+        ).pack(fill=tk.X, pady=(0, 10))
 
+        # Input Kode Batch (tetap bisa ketik manual atau otomatis terisi dari klik tabel 30 hari terakhir)
         tk.Label(
             f_body, text=tr("lbl_petani_batch_code"),
             font=("Segoe UI", 9, "bold"), fg="#0f172a", bg="#ffffff"
         ).pack(anchor="w", pady=(0, 4))
 
+        f_in = tk.Frame(f_body, bg="#ffffff")
+        f_in.pack(fill=tk.X, pady=(0, 3))
+
         var_batch = tk.StringVar(value="")
-        ent_batch = ttk.Entry(f_body, textvariable=var_batch, font=("Segoe UI", 11))
-        ent_batch.pack(fill=tk.X, ipady=4)
+        ent_batch = ttk.Entry(f_in, textvariable=var_batch, font=("Segoe UI", 10))
+        ent_batch.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3, padx=(0, 8))
+
+        btn_refresh_batches = tk.Button(
+            f_in, text=tr("btn_petani_refresh_batches"),
+            font=("Segoe UI", 8, "bold"),
+            bg="#f1f5f9", fg="#1e293b",
+            activebackground="#e2e8f0", activeforeground="#0f172a",
+            relief="flat", bd=0, highlightthickness=1, highlightbackground="#cbd5e1",
+            padx=10, pady=4, cursor="hand2"
+        )
+        btn_refresh_batches.pack(side=tk.RIGHT)
+        self._bind_hover(btn_refresh_batches, "#f1f5f9", "#e2e8f0")
 
         tk.Label(
             f_body,
-            text="Contoh format: NK212-2611-0001 (maksimal 64 karakter)" if i18n.get_lang() == "id"
-            else "Example format: NK212-2611-0001 (max 64 characters)",
+            text="Contoh format: NK212-2611-0001 (maksimal 64 karakter). Ketik untuk menyaring daftar atau langsung klik baris di bawah." if i18n.get_lang() == "id"
+            else "Example format: NK212-2611-0001 (max 64 chars). Type to filter list or click a row below.",
             font=("Segoe UI", 8, "italic"), fg="#64748b", bg="#ffffff"
-        ).pack(anchor="w", pady=(3, 8))
+        ).pack(anchor="w", pady=(0, 8))
+
+        # Daftar Batch 30 Hari Terakhir (POST /api/printer/qr-file)
+        tk.Label(
+            f_body, text=tr("lbl_petani_recent_batches"),
+            font=("Segoe UI", 8, "bold"), fg="#334155", bg="#ffffff"
+        ).pack(anchor="w", pady=(0, 4))
+
+        f_tbl = tk.Frame(f_body, bg="#ffffff", highlightthickness=1, highlightbackground="#cbd5e1")
+        f_tbl.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+
+        cols = ("batch_code", "material_code", "tanggal_generate", "total_epg")
+        batch_tree = ttk.Treeview(f_tbl, columns=cols, show="headings", height=7, selectmode="browse")
+        batch_tree.heading("batch_code", text=tr("col_petani_batch"))
+        batch_tree.heading("material_code", text=tr("col_petani_material"))
+        batch_tree.heading("tanggal_generate", text=tr("col_petani_tgl_gen"))
+        batch_tree.heading("total_epg", text=tr("col_petani_total_epg"))
+        batch_tree.column("batch_code", width=230, anchor="w")
+        batch_tree.column("material_code", width=140, anchor="center")
+        batch_tree.column("tanggal_generate", width=120, anchor="center")
+        batch_tree.column("total_epg", width=100, anchor="center")
+
+        sb_batch = ttk.Scrollbar(f_tbl, orient="vertical", command=batch_tree.yview)
+        batch_tree.configure(yscrollcommand=sb_batch.set)
+        batch_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb_batch.pack(side=tk.RIGHT, fill=tk.Y)
 
         lbl_status = tk.Label(
             f_body, text="", font=("Segoe UI", 8, "bold"),
-            fg="#334155", bg="#ffffff", anchor="w", justify="left", wraplength=460
+            fg="#334155", bg="#ffffff", anchor="w", justify="left", wraplength=600
         )
         lbl_status.pack(fill=tk.X, pady=(2, 0))
 
-        fetch_state = {"busy": False}
+        fetch_state = {"busy": False, "loading_list": False, "selecting_row": False, "all_batches": []}
+
+        def _populate_batch_tree(filter_text=""):
+            if not dlg.winfo_exists():
+                return
+            for iid in batch_tree.get_children():
+                batch_tree.delete(iid)
+            q = str(filter_text or "").strip().lower()
+            for it in fetch_state["all_batches"]:
+                bc = it.get("batch_code", "")
+                mc = it.get("material_code", "")
+                tg = it.get("tanggal_generate", "")
+                te = it.get("total_epg", 0)
+                if q and (q not in bc.lower() and q not in mc.lower() and q not in tg.lower()):
+                    continue
+                batch_tree.insert("", tk.END, values=(bc, mc, tg, te))
+
+        def _on_tree_select(event=None):
+            sel = batch_tree.selection()
+            if not sel:
+                return
+            vals = batch_tree.item(sel[0], "values")
+            if vals and vals[0]:
+                fetch_state["selecting_row"] = True
+                try:
+                    var_batch.set(str(vals[0]))
+                finally:
+                    fetch_state["selecting_row"] = False
+
+        def _on_var_batch_changed(*args):
+            if fetch_state["selecting_row"] or not fetch_state["all_batches"]:
+                return
+            _populate_batch_tree(var_batch.get())
+
+        var_batch.trace_add("write", _on_var_batch_changed)
+        batch_tree.bind("<<TreeviewSelect>>", _on_tree_select)
+
+        def _load_recent_batches():
+            if fetch_state["loading_list"] or fetch_state["busy"]:
+                return
+            b_url = self.petani_base_url.get().strip() if hasattr(self, 'petani_base_url') else ""
+            c_key = self.petani_printer_key.get().strip() if hasattr(self, 'petani_printer_key') else ""
+            c_sec = self.petani_printer_secret.get().strip() if hasattr(self, 'petani_printer_secret') else ""
+            try:
+                tout = float(self.petani_timeout.get().strip())
+            except Exception:
+                tout = 10.0
+
+            if not b_url or not c_key or not c_sec:
+                lbl_status.config(
+                    text=(
+                        "Konfigurasi API Klien Petani App (Base URL, X-Client-Key, X-Client-Secret) belum lengkap. "
+                        "Silakan atur di Tab Koneksi."
+                        if i18n.get_lang() == "id" else
+                        "Petani App Client API config (Base URL, X-Client-Key, X-Client-Secret) is incomplete. "
+                        "Configure it in Connectivity tab."
+                    ),
+                    fg="#b45309"
+                )
+                return
+
+            fetch_state["loading_list"] = True
+            btn_refresh_batches.config(state="disabled")
+            lbl_status.config(text=tr("msg_petani_loading_batches"), fg="#1d4ed8")
+
+            def _worker_list():
+                res = self.api_manager.fetch_petani_recent_batches(
+                    base_url=b_url,
+                    client_key=c_key,
+                    client_secret=c_sec,
+                    timeout=tout,
+                )
+
+                def _on_list_done():
+                    fetch_state["loading_list"] = False
+                    if not dlg.winfo_exists():
+                        return
+                    btn_refresh_batches.config(state="normal")
+                    if not res.get("success"):
+                        code = res.get("code", "ERROR")
+                        msg = res.get("message", "Gagal memuat daftar batch.")
+                        req_id = res.get("request_id", "")
+                        req_sfx = f" [req: {req_id}]" if req_id else ""
+                        lbl_status.config(text=f"[{code}] {msg}{req_sfx}", fg="#dc2626")
+                        return
+                    items = res.get("items", []) or []
+                    fetch_state["all_batches"] = items
+                    _populate_batch_tree(var_batch.get())
+                    if items:
+                        lbl_status.config(text=tr("msg_petani_batches_loaded", count=len(items)), fg="#15803d")
+                    else:
+                        lbl_status.config(text=tr("msg_petani_batches_empty"), fg="#64748b")
+
+                self.schedule_gui_callback(_on_list_done)
+
+            threading.Thread(target=_worker_list, daemon=True).start()
+
+        btn_refresh_batches.config(command=_load_recent_batches)
 
         def _do_fetch(event=None):
             if fetch_state["busy"]:
@@ -1968,7 +2105,7 @@ class OmegaBatchApp:
             bcode = var_batch.get().strip()
             if not bcode:
                 lbl_status.config(
-                    text="Masukkan kode batch terlebih dahulu." if i18n.get_lang() == "id" else "Please enter a batch code first.",
+                    text="Pilih batch dari daftar atau masukkan kode batch terlebih dahulu." if i18n.get_lang() == "id" else "Please select a batch or enter a batch code first.",
                     fg="#dc2626"
                 )
                 ent_batch.focus_set()
@@ -1985,10 +2122,10 @@ class OmegaBatchApp:
             if not b_url or not p_key or not p_sec:
                 lbl_status.config(
                     text=(
-                        "Konfigurasi API Petani App (Base URL, X-Printer-Key, X-Printer-Secret) belum lengkap. "
+                        "Konfigurasi API Klien Petani App (Base URL, X-Client-Key, X-Client-Secret) belum lengkap. "
                         "Silakan atur di Tab Koneksi."
                         if i18n.get_lang() == "id" else
-                        "Petani App API config (Base URL, X-Printer-Key, X-Printer-Secret) is incomplete. "
+                        "Petani App Client API config (Base URL, X-Client-Key, X-Client-Secret) is incomplete. "
                         "Configure it in Connectivity tab."
                     ),
                     fg="#dc2626"
@@ -1997,10 +2134,11 @@ class OmegaBatchApp:
 
             fetch_state["busy"] = True
             btn_fetch.config(state="disabled", text=tr("btn_petani_fetching"))
+            btn_refresh_batches.config(state="disabled")
             ent_batch.config(state="disabled")
             lbl_status.config(
-                text=f"Menghubungi API Petani App untuk Batch {bcode}..." if i18n.get_lang() == "id"
-                else f"Contacting Petani App API for Batch {bcode}...",
+                text=f"Menghubungi API Klien Petani App untuk Batch {bcode}..." if i18n.get_lang() == "id"
+                else f"Contacting Petani App Client API for Batch {bcode}...",
                 fg="#1d4ed8"
             )
 
@@ -2008,8 +2146,8 @@ class OmegaBatchApp:
                 res = self.api_manager.fetch_petani_batch_coupons(
                     bcode,
                     base_url=b_url,
-                    printer_key=p_key,
-                    printer_secret=p_sec,
+                    client_key=p_key,
+                    client_secret=p_sec,
                     timeout=tout,
                 )
 
@@ -2024,6 +2162,7 @@ class OmegaBatchApp:
                         req_sfx = f" [req: {req_id}]" if req_id else ""
                         lbl_status.config(text=f"[{code}] {msg}{req_sfx}", fg="#dc2626")
                         btn_fetch.config(state="normal", text=tr("btn_petani_fetch"))
+                        btn_refresh_batches.config(state="normal")
                         ent_batch.config(state="normal")
                         ent_batch.focus_set()
                         self.log_msg(f"[PETANI API ERROR] Batch {bcode}: [{code}] {msg}{req_sfx}")
@@ -2057,6 +2196,13 @@ class OmegaBatchApp:
 
             threading.Thread(target=_worker, daemon=True).start()
 
+        def _on_tree_double_click(event=None):
+            _on_tree_select()
+            if var_batch.get().strip():
+                _do_fetch()
+
+        batch_tree.bind("<Double-1>", _on_tree_double_click)
+
         btn_cancel = tk.Button(
             f_btns,
             text="Batal" if i18n.get_lang() == "id" else "Cancel",
@@ -2085,10 +2231,13 @@ class OmegaBatchApp:
         dlg.ent_batch = ent_batch
         dlg.btn_fetch = btn_fetch
         dlg.btn_cancel = btn_cancel
+        dlg.btn_refresh_batches = btn_refresh_batches
+        dlg.batch_tree = batch_tree
         dlg.f_btns = f_btns
         dlg.lbl_status = lbl_status
         dlg.var_batch = var_batch
-        self._auto_fit_and_center_dialog(dlg, 500, 315)
+        dlg.load_recent_batches = _load_recent_batches
+        self._auto_fit_and_center_dialog(dlg, 660, 480)
         try:
             dlg.deiconify()
             dlg.lift()
@@ -2097,6 +2246,8 @@ class OmegaBatchApp:
         except Exception:
             pass
         self._last_petani_api_dlg = dlg
+        # Muat daftar batch 30 hari terakhir secara otomatis & non-blocking
+        dlg.after(80, _load_recent_batches)
 
     def on_choose_upload_folder(self):
         """Memilih folder untuk memuat seluruh berkas Excel/CSV di dalamnya ke antrean master"""
@@ -4900,7 +5051,9 @@ class OmegaBatchApp:
                 ("modbus_serial_mode", "modbus_serial_mode"),
                 ("petani_base_url", "petani_base_url"),
                 ("petani_printer_key", "petani_printer_key"),
+                ("petani_client_key", "petani_printer_key"),
                 ("petani_printer_secret", "petani_printer_secret"),
+                ("petani_client_secret", "petani_printer_secret"),
                 ("petani_timeout", "petani_timeout"),
             ]
             for key, attr in str_mappings:
@@ -5015,6 +5168,8 @@ class OmegaBatchApp:
             "petani_base_url": self._safe_get_str_var(self.petani_base_url, "https://petani-nk.com") if hasattr(self, 'petani_base_url') else "https://petani-nk.com",
             "petani_printer_key": self._safe_get_str_var(self.petani_printer_key, "") if hasattr(self, 'petani_printer_key') else "",
             "petani_printer_secret": self._safe_get_str_var(self.petani_printer_secret, "") if hasattr(self, 'petani_printer_secret') else "",
+            "petani_client_key": self._safe_get_str_var(self.petani_printer_key, "") if hasattr(self, 'petani_printer_key') else "",
+            "petani_client_secret": self._safe_get_str_var(self.petani_printer_secret, "") if hasattr(self, 'petani_printer_secret') else "",
             "petani_timeout": petani_timeout_s,
             "language": i18n.get_lang()
         })
@@ -5320,7 +5475,7 @@ class OmegaBatchApp:
         petani_hdr.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(
             petani_hdr,
-            text="Endpoint: POST /api/printer/coupon & POST /api/printer/result",
+            text="Endpoint: POST /api/printer/qr-file, /api/printer/coupon & /api/printer/result",
             font=("Consolas", 8),
             foreground="#64748b"
         ).pack(side=tk.LEFT)
@@ -5352,7 +5507,7 @@ class OmegaBatchApp:
         self.lbl_petani_key.pack(side=tk.LEFT)
         self.ent_petani_key = ttk.Entry(p_row2, textvariable=self.petani_printer_key, width=48)
         self.ent_petani_key.pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Label(p_row2, text="(Header: X-Printer-Key)", font=("Segoe UI", 8, "italic"), foreground="#64748b").pack(side=tk.LEFT)
+        ttk.Label(p_row2, text="(Header: X-Client-Key)", font=("Segoe UI", 8, "italic"), foreground="#64748b").pack(side=tk.LEFT)
 
         # Row 3: X-Printer-Secret + Show/Hide
         p_row3 = ttk.Frame(self.petani_api_frame)
@@ -5380,7 +5535,7 @@ class OmegaBatchApp:
         )
         self.btn_petani_sec_vis.pack(side=tk.LEFT, padx=(0, 10))
         self._bind_hover(self.btn_petani_sec_vis, "#f8fafc", "#e2e8f0")
-        ttk.Label(p_row3, text="(Header: X-Printer-Secret)", font=("Segoe UI", 8, "italic"), foreground="#64748b").pack(side=tk.LEFT)
+        ttk.Label(p_row3, text="(Header: X-Client-Secret)", font=("Segoe UI", 8, "italic"), foreground="#64748b").pack(side=tk.LEFT)
 
         # Row 4: Action buttons
         p_row4 = ttk.Frame(self.petani_api_frame)

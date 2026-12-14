@@ -1,6 +1,6 @@
 ========================================================================
 INFORMASI RILIS PERANGKAT LUNAK
-OMEGA MX - BATCH PRINTING & QC SYSTEM (Versi 8.5 Release)
+OMEGA MX - BATCH PRINTING & QC SYSTEM (Versi 9.0 Release)
 ========================================================================
 
 Terima kasih telah memilih solusi otomasi industri dari PT SMARTEK SISTEM INOVASI.
@@ -11,7 +11,10 @@ dirancang khusus untuk mengelola produksi Batch Printing menggunakan
 Thermal Inkjet Omega MX, terintegrasi langsung dengan Dual Scanner Keyence (QC Judgement),
 API Petani App (Printer Benderang), dan sistem Modbus I/O (Pusher Rejection, Interlock, & Tower Lamp).
 
-2. FITUR UNGGULAN DI VERSI 8.5 (UPDATE 2026)
+2. FITUR UNGGULAN DI VERSI 9.0 (UPDATE 2026)
+- [NEW v9.0] Upgrade Penuh API Klien Benderang v2: Autentikasi API Petani App kini menggunakan header resmi v2 (X-Client-Key & X-Client-Secret) dengan dukungan kompatibilitas mundur terhadap file config.json lama, serta penanganan khusus kode error v2 HTTP 403 CLIENT_INACTIVE (klien nonaktif) dan SCOPE_DENIED (izin cetak tidak aktif).
+- [NEW v9.0] Daftar Pilih Batch 30 Hari Terakhir (POST /api/printer/qr-file): Dialog 'Tarik Data Batch (API Petani App)' kini otomatis memuat daftar batch aktif 30 hari terakhir dari server lengkap dengan kolom Kode Batch, Material, Tanggal Generate, dan Total EPG, tombol Muat Ulang Daftar, pencarian/filter cepat saat mengetik, klik-untuk-memilih, dan klik-ganda untuk langsung menarik kupon, sambil tetap mempertahankan input manual batch_code.
+- [NEW v9.0] Uji Koneksi API v2 Bersih (HTTP 200 OK): Tombol 'Uji Koneksi API Petani App' di Tab Koneksi kini memverifikasi URL, kredensial X-Client-Key/X-Client-Secret, status aktif klien, dan izin scope cetak secara bersih via POST /api/printer/qr-file (HTTP 200 OK beserta jumlah batch 30 hari terakhir).
 - [NEW v8.5] Interlock Scanner Saat Non-RUNNING: Nilai dari Scanner Keyence (dan watchdog sensor DI 1) kini hanya diterima untuk judgement QC saat sistem benar-benar RUNNING aktif. Saat status PAUSE, READY, STOP, ALARM, RESYNC, atau RECONNECT, monitor Tab Koneksi tetap ter-update untuk tes teknisi, namun data diabaikan dari antrean cetak dan buffer pairing dibersihkan agar senggolan sensor tidak pernah menggeser sequence maupun memicu O0/O6.
 - [NEW v8.5] Sinyal Modbus PASS pada Coil O6 (00007) dengan Setting PASS Pulse (ms): Setiap kardus berstatus PASS kini langsung menembakkan pulsa ke Modbus Coil O6 (00007) seketika tanpa dipengaruhi Pusher Delay, menggunakan durasi terpisah 'PASS Pulse (ms)' (default 800 ms, tersimpan di config.json), dilengkapi tombol 'Uji PASS Signal (DO 6)' dan LED hijau [O6] di Tab Koneksi.
 - [FIX v8.4] Perbaikan Layout Modal Popup Anti-Terpotong (DPI 125%/150%): Seluruh dialog modal (Otorisasi Supervisor/Admin, Tarik Data Batch API Petani App, Modal Reconnect Printer, Pilihan Checkpoint, Alarm Hardware, Ubah Password, Finalisasi, & Sinkronisasi) kini me-pack bar tombol footer sebelum konten body serta memakai auto-fit tinggi dinamis sehingga tombol aksi tidak pernah tergencet atau terpotong pada semua skala tampilan Windows.
@@ -47,4 +50,4 @@ Developer  : WLDN & Tim Otomasi
 Perusahaan : PT SMARTEK SISTEM INOVASI
 Website    : http://www.smartek.co.id/
 
-Selamat menggunakan Omega MX System V8.5!
+Selamat menggunakan Omega MX System V9.0!

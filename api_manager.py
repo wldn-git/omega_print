@@ -1,9 +1,10 @@
 # api_manager.py
 """
-Modul Integrasi API Petani App (Printer Benderang) untuk Omega MX (ver8.1).
-Mendukung komunikasi dua arah:
-1. Inbound (Tarik Data): POST /api/printer/coupon untuk menarik daftar kupon belum cetak per batch_code.
-2. Outbound (Kirim Data): POST /api/printer/result untuk mengirimkan hasil cetak & QC per kupon (PASS / FAILED / UNUSED).
+Modul Integrasi API Klien Benderang v2 (Petani NK) untuk Omega MX (ver9.0).
+Mendukung komunikasi dua arah menggunakan header X-Client-Key & X-Client-Secret:
+1. Inbound Daftar Batch (30 Hari Terakhir): POST /api/printer/qr-file
+2. Inbound Kupon Belum Cetak per Batch:     POST /api/printer/coupon
+3. Outbound Hasil Cetak & QC per Kupon:     POST /api/printer/result (PASS / FAILED / UNUSED)
 """
 
 import json
@@ -30,32 +31,50 @@ class APIManager:
             self.config.update(config_dict)
 
     # =====================================================================
-    # PETANI NK - API PRINTER BENDERANG (ver8.0 / ver8.1)
+    # PETANI NK - API KLIEN BENDERANG v2 (ver9.0)
     # =====================================================================
     def _get_petani_base_url(self, base_url=None) -> str:
         raw = base_url if base_url is not None else self.config.get("petani_base_url", "https://petani-nk.com")
         return str(raw or "").strip().rstrip("/")
 
-    def _build_petani_headers(self, printer_key=None, printer_secret=None) -> dict:
-        key = str(printer_key if printer_key is not None else self.config.get("petani_printer_key", "")).strip()
-        secret = str(printer_secret if printer_secret is not None else self.config.get("petani_printer_secret", "")).strip()
+    def _resolve_petani_credentials(self, client_key=None, client_secret=None, printer_key=None, printer_secret=None) -> tuple:
+        raw_key = client_key if client_key is not None else printer_key
+        if raw_key is None:
+            raw_key = self.config.get("petani_client_key") or self.config.get("petani_printer_key", "")
+        raw_sec = client_secret if client_secret is not None else printer_secret
+        if raw_sec is None:
+            raw_sec = self.config.get("petani_client_secret") or self.config.get("petani_printer_secret", "")
+        return str(raw_key or "").strip(), str(raw_sec or "").strip()
+
+    def _build_petani_headers(self, printer_key=None, printer_secret=None, client_key=None, client_secret=None) -> dict:
+        key, secret = self._resolve_petani_credentials(
+            client_key=client_key,
+            client_secret=client_secret,
+            printer_key=printer_key,
+            printer_secret=printer_secret,
+        )
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "OmegaMX-HMI/v8.0",
+            "User-Agent": "OmegaMX-HMI/v9.0",
         }
         if key:
-            headers["X-Printer-Key"] = key
+            headers["X-Client-Key"] = key
         if secret:
-            headers["X-Printer-Secret"] = secret
+            headers["X-Client-Secret"] = secret
         return headers
 
-    def _petani_post_json(self, full_url: str, payload: dict, printer_key=None, printer_secret=None, timeout=10) -> dict:
+    def _petani_post_json(self, full_url: str, payload: dict, printer_key=None, printer_secret=None, client_key=None, client_secret=None, timeout=10) -> dict:
         """
-        Helper POST JSON ke API Petani App yang selalu mem-parse JSON response
+        Helper POST JSON ke API Klien Petani NK v2 yang selalu mem-parse JSON response
         baik pada HTTP 2xx maupun HTTPError 4xx/5xx agar code, message, errors, request_id terjaga.
         """
-        headers = self._build_petani_headers(printer_key=printer_key, printer_secret=printer_secret)
+        headers = self._build_petani_headers(
+            printer_key=printer_key,
+            printer_secret=printer_secret,
+            client_key=client_key,
+            client_secret=client_secret,
+        )
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         t0 = time.time()
         try:
@@ -111,29 +130,33 @@ class APIManager:
                 "latency_ms": latency,
             }
 
-    def test_petani_connection(self, base_url=None, printer_key=None, printer_secret=None, timeout=None):
+    def test_petani_connection(self, base_url=None, printer_key=None, printer_secret=None, client_key=None, client_secret=None, timeout=None):
         """
-        Uji koneksi & otentikasi ke API Petani App (Printer Benderang).
-        Mengirim dummy batch_code ke POST /api/printer/coupon:
-        - HTTP 404 BATCH_NOT_FOUND atau HTTP 200 -> Koneksi & Auth VALID!
-        - HTTP 401 -> Key/Secret salah atau kosong.
-        - HTTP 403 -> Printer nonaktif.
+        Uji koneksi, otentikasi (X-Client-Key & X-Client-Secret), dan hak scope Cetak ke API Klien Petani NK v2.
+        Memanggil POST /api/printer/qr-file dengan {} (daftar batch 30 hari terakhir):
+        - HTTP 200 OK -> Koneksi, Auth, Status Klien, & Scope Cetak VALID!
+        - HTTP 401 -> AUTH_REQUIRED / AUTH_INVALID.
+        - HTTP 403 -> CLIENT_INACTIVE / SCOPE_DENIED.
         Return: (success: bool, message: str, latency_ms: float)
         """
         b_url = self._get_petani_base_url(base_url)
         if not b_url:
             return False, "Base URL API Petani App belum diisi.", 0.0
-        key = str(printer_key if printer_key is not None else self.config.get("petani_printer_key", "")).strip()
-        secret = str(printer_secret if printer_secret is not None else self.config.get("petani_printer_secret", "")).strip()
+        key, secret = self._resolve_petani_credentials(
+            client_key=client_key,
+            client_secret=client_secret,
+            printer_key=printer_key,
+            printer_secret=printer_secret,
+        )
         if not key or not secret:
-            return False, "X-Printer-Key dan X-Printer-Secret wajib diisi.", 0.0
+            return False, "X-Client-Key dan X-Client-Secret wajib diisi.", 0.0
 
         t_out = float(timeout or self.config.get("petani_timeout", 8) or 8)
         res = self._petani_post_json(
-            f"{b_url}/api/printer/coupon",
-            {"batch_code": "__OMEGA_PING_TEST__"},
-            printer_key=key,
-            printer_secret=secret,
+            f"{b_url}/api/printer/qr-file",
+            {},
+            client_key=key,
+            client_secret=secret,
             timeout=t_out,
         )
         latency = res["latency_ms"]
@@ -148,17 +171,131 @@ class APIManager:
         req_id = str(data.get("request_id", "")).strip()
         req_suffix = f" [req: {req_id}]" if req_id else ""
 
-        if status == 200 or (status == 404 and code.upper() == "BATCH_NOT_FOUND"):
+        if status == 200 and data.get("success") is True:
             self.is_connected = True
-            return True, f"Koneksi & Otentikasi API Petani App Berhasil! (HTTP {status}, Respon {latency} ms)", latency
+            tb = data.get("total_batch", len(data.get("items", []) or []))
+            return True, f"Koneksi & Otentikasi API Klien Berhasil! ({tb} batch aktif 30 hari terakhir | HTTP 200, {latency} ms)", latency
         self.is_connected = False
         if status == 401:
-            return False, f"Otentikasi Gagal (HTTP 401 {code}): {msg or 'Periksa X-Printer-Key & X-Printer-Secret.'}{req_suffix}", latency
+            return False, f"Otentikasi Gagal (HTTP 401 {code or 'AUTH_INVALID'}): {msg or 'Periksa X-Client-Key & X-Client-Secret.'}{req_suffix}", latency
         if status == 403:
-            return False, f"Printer Nonaktif (HTTP 403 {code}): {msg or 'Akses printer dinonaktifkan.'}{req_suffix}", latency
+            if code.upper() == "SCOPE_DENIED":
+                return False, f"Hak Akses Ditolak (HTTP 403 SCOPE_DENIED): {msg or 'Klien tidak memiliki hak Cetak.'}{req_suffix}", latency
+            return False, f"Klien Nonaktif (HTTP 403 {code or 'CLIENT_INACTIVE'}): {msg or 'Akses klien dinonaktifkan admin.'}{req_suffix}", latency
         return False, f"Server merespons HTTP {status} ({code or 'ERROR'}): {msg or res['raw_text'][:120]}{req_suffix}", latency
 
-    def fetch_petani_batch_coupons(self, batch_code: str, base_url=None, printer_key=None, printer_secret=None, timeout=None) -> dict:
+    def fetch_petani_recent_batches(
+        self,
+        batch_code: str = "",
+        base_url=None,
+        printer_key=None,
+        printer_secret=None,
+        client_key=None,
+        client_secret=None,
+        timeout=None,
+    ) -> dict:
+        """
+        Inbound Endpoint 3 (API Klien v2): POST {{base_url}}/api/printer/qr-file
+        Mengambil daftar batch Benderang yang dibuat dalam 30 hari terakhir (body {} atau {"batch_code": ...}).
+        """
+        bcode = str(batch_code or "").strip()
+        if len(bcode) > 64:
+            return {
+                "success": False, "http_status": 0, "code": "BATCH_TOO_LONG",
+                "message": "Kode Batch maksimal 64 karakter.", "total_batch": 0,
+                "items": [], "request_id": "", "latency_ms": 0.0,
+            }
+
+        b_url = self._get_petani_base_url(base_url)
+        if not b_url:
+            return {
+                "success": False, "http_status": 0, "code": "NO_BASE_URL",
+                "message": "Base URL API Petani App belum dikonfigurasi di Tab Koneksi.", "total_batch": 0,
+                "items": [], "request_id": "", "latency_ms": 0.0,
+            }
+        key, secret = self._resolve_petani_credentials(
+            client_key=client_key,
+            client_secret=client_secret,
+            printer_key=printer_key,
+            printer_secret=printer_secret,
+        )
+        if not key or not secret:
+            return {
+                "success": False, "http_status": 0, "code": "NO_CREDENTIALS",
+                "message": "X-Client-Key dan X-Client-Secret belum dikonfigurasi di Tab Koneksi.", "total_batch": 0,
+                "items": [], "request_id": "", "latency_ms": 0.0,
+            }
+
+        payload = {"batch_code": bcode} if bcode else {}
+        t_out = float(timeout or self.config.get("petani_timeout", 10) or 10)
+        res = self._petani_post_json(
+            f"{b_url}/api/printer/qr-file",
+            payload,
+            client_key=key,
+            client_secret=secret,
+            timeout=t_out,
+        )
+        if res["network_error"]:
+            return {
+                "success": False, "http_status": 0, "code": "NETWORK_ERROR",
+                "message": f"Gagal menghubungi server Petani App: {res['network_error']}", "total_batch": 0,
+                "items": [], "request_id": "", "latency_ms": res["latency_ms"],
+            }
+
+        status = res["http_status"]
+        data = res["data"]
+        code = str(data.get("code", "")).strip() or f"HTTP_{status}"
+        msg = str(data.get("message", "")).strip()
+        req_id = str(data.get("request_id", "")).strip()
+
+        if status == 200 and data.get("success") is True:
+            self.is_connected = True
+            raw_items = data.get("items") or []
+            norm_items = []
+            for it in raw_items:
+                if not isinstance(it, dict):
+                    continue
+                norm_items.append({
+                    "batch_code": str(it.get("batch_code", "") or "").strip(),
+                    "material_code": str(it.get("material_code", "") or "").strip(),
+                    "tanggal_generate": str(it.get("tanggal_generate", "") or "").strip(),
+                    "total_epg": int(it.get("total_epg", 0) or 0),
+                    "file_url": str(it.get("file_url", "") or "").strip(),
+                    "file_expires_at": str(it.get("file_expires_at", "") or "").strip(),
+                })
+            return {
+                "success": True,
+                "http_status": 200,
+                "code": code,
+                "message": msg or "OK",
+                "total_batch": int(data.get("total_batch", len(norm_items)) or len(norm_items)),
+                "items": norm_items,
+                "request_id": req_id,
+                "latency_ms": res["latency_ms"],
+            }
+
+        err_details = data.get("errors")
+        if isinstance(err_details, dict) and err_details:
+            flat_errs = []
+            for k, v in err_details.items():
+                flat_errs.append(f"{k}: {', '.join(str(x) for x in v)}" if isinstance(v, list) else f"{k}: {v}")
+            if flat_errs:
+                msg = f"{msg} ({'; '.join(flat_errs)})" if msg else "; ".join(flat_errs)
+        if not msg:
+            msg = res["raw_text"][:200] or f"HTTP Error {status}"
+        self.last_error = f"{code}: {msg}"
+        return {
+            "success": False,
+            "http_status": status,
+            "code": code,
+            "message": msg,
+            "total_batch": 0,
+            "items": [],
+            "request_id": req_id,
+            "latency_ms": res["latency_ms"],
+        }
+
+    def fetch_petani_batch_coupons(self, batch_code: str, base_url=None, printer_key=None, printer_secret=None, client_key=None, client_secret=None, timeout=None) -> dict:
         """
         Inbound Endpoint 1: POST {{base_url}}/api/printer/coupon
         Menarik daftar kupon yang belum dicetak untuk batch_code tertentu.
@@ -172,17 +309,21 @@ class APIManager:
         b_url = self._get_petani_base_url(base_url)
         if not b_url:
             return {"success": False, "http_status": 0, "code": "NO_BASE_URL", "message": "Base URL API Petani App belum dikonfigurasi di Tab Koneksi.", "request_id": "", "data": {}, "latency_ms": 0.0}
-        key = str(printer_key if printer_key is not None else self.config.get("petani_printer_key", "")).strip()
-        secret = str(printer_secret if printer_secret is not None else self.config.get("petani_printer_secret", "")).strip()
+        key, secret = self._resolve_petani_credentials(
+            client_key=client_key,
+            client_secret=client_secret,
+            printer_key=printer_key,
+            printer_secret=printer_secret,
+        )
         if not key or not secret:
-            return {"success": False, "http_status": 0, "code": "NO_CREDENTIALS", "message": "X-Printer-Key dan X-Printer-Secret belum dikonfigurasi di Tab Koneksi.", "request_id": "", "data": {}, "latency_ms": 0.0}
+            return {"success": False, "http_status": 0, "code": "NO_CREDENTIALS", "message": "X-Client-Key dan X-Client-Secret belum dikonfigurasi di Tab Koneksi.", "request_id": "", "data": {}, "latency_ms": 0.0}
 
         t_out = float(timeout or self.config.get("petani_timeout", 10) or 10)
         res = self._petani_post_json(
             f"{b_url}/api/printer/coupon",
             {"batch_code": bcode},
-            printer_key=key,
-            printer_secret=secret,
+            client_key=key,
+            client_secret=secret,
             timeout=t_out,
         )
         if res["network_error"]:
@@ -354,6 +495,8 @@ class APIManager:
         base_url=None,
         printer_key=None,
         printer_secret=None,
+        client_key=None,
+        client_secret=None,
         timeout=None,
         max_retries: int = 2,
     ) -> dict:
@@ -376,6 +519,8 @@ class APIManager:
                 payload,
                 printer_key=printer_key,
                 printer_secret=printer_secret,
+                client_key=client_key,
+                client_secret=client_secret,
                 timeout=t_out,
             )
             status = res["http_status"]
@@ -432,6 +577,8 @@ class APIManager:
         base_url=None,
         printer_key=None,
         printer_secret=None,
+        client_key=None,
+        client_secret=None,
         timeout=None,
         max_workers: int = 4,
         progress_callback=None,
@@ -454,8 +601,12 @@ class APIManager:
             }
 
         b_url = self._get_petani_base_url(base_url)
-        key = str(printer_key if printer_key is not None else self.config.get("petani_printer_key", "")).strip()
-        secret = str(printer_secret if printer_secret is not None else self.config.get("petani_printer_secret", "")).strip()
+        key, secret = self._resolve_petani_credentials(
+            client_key=client_key,
+            client_secret=client_secret,
+            printer_key=printer_key,
+            printer_secret=printer_secret,
+        )
         if not b_url or not key or not secret:
             return {
                 "total": total,
@@ -463,7 +614,7 @@ class APIManager:
                 "duplicate": 0,
                 "failed_count": total,
                 "failed_records": recs,
-                "errors_sample": ["Konfigurasi API Petani App (Base URL / Key / Secret) belum lengkap."],
+                "errors_sample": ["Konfigurasi API Klien Petani App (Base URL / X-Client-Key / X-Client-Secret) belum lengkap."],
                 "last_request_id": "",
             }
 
