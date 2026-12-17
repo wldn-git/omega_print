@@ -1,6 +1,6 @@
 ========================================================================
 INFORMASI RILIS PERANGKAT LUNAK
-OMEGA MX - BATCH PRINTING & QC SYSTEM (Versi 9.0 Release)
+OMEGA MX - BATCH PRINTING & QC SYSTEM (Versi 9.1 Release)
 ========================================================================
 
 Terima kasih telah memilih solusi otomasi industri dari PT SMARTEK SISTEM INOVASI.
@@ -11,7 +11,8 @@ dirancang khusus untuk mengelola produksi Batch Printing menggunakan
 Thermal Inkjet Omega MX, terintegrasi langsung dengan Dual Scanner Keyence (QC Judgement),
 API Petani App (Printer Benderang), dan sistem Modbus I/O (Pusher Rejection, Interlock, & Tower Lamp).
 
-2. FITUR UNGGULAN DI VERSI 9.0 (UPDATE 2026)
+2. FITUR UNGGULAN DI VERSI 9.1 (UPDATE 2026)
+- [NEW v9.1] Penyetaraan Interlock & Deteksi Disconnect PLC / Modbus I/O: Koneksi PLC / Modbus I/O kini memiliki perlindungan setara dengan Printer & Scanner — meliputi deteksi aktivitas polling PLC real-time pada mode Modbus TCP Server (anti 'palsu hijau' saat kabel PLC dicabut), indikator sidebar merah saat offline, popup alarm merah 'PERINGATAN: KONEKSI PERANGKAT TERPUTUS — PLC / Modbus I/O' lengkap dengan auto-PAUSE saat cetak berjalan & auto-dismiss saat pulih, serta pre-flight interlock pada tombol MULAI CETAK dan LANJUT (RESUME).
 - [NEW v9.0] Upgrade Penuh API Klien Benderang v2: Autentikasi API Petani App kini menggunakan header resmi v2 (X-Client-Key & X-Client-Secret) dengan dukungan kompatibilitas mundur terhadap file config.json lama, serta penanganan khusus kode error v2 HTTP 403 CLIENT_INACTIVE (klien nonaktif) dan SCOPE_DENIED (izin cetak tidak aktif).
 - [NEW v9.0] Daftar Pilih Batch 30 Hari Terakhir (POST /api/printer/qr-file): Dialog 'Tarik Data Batch (API Petani App)' kini otomatis memuat daftar batch aktif 30 hari terakhir dari server lengkap dengan kolom Kode Batch, Material, Tanggal Generate, dan Total EPG, tombol Muat Ulang Daftar, pencarian/filter cepat saat mengetik, klik-untuk-memilih, dan klik-ganda untuk langsung menarik kupon, sambil tetap mempertahankan input manual batch_code.
 - [NEW v9.0] Uji Koneksi API v2 Bersih (HTTP 200 OK): Tombol 'Uji Koneksi API Petani App' di Tab Koneksi kini memverifikasi URL, kredensial X-Client-Key/X-Client-Secret, status aktif klien, dan izin scope cetak secara bersih via POST /api/printer/qr-file (HTTP 200 OK beserta jumlah batch 30 hari terakhir).
@@ -50,4 +51,4 @@ Developer  : WLDN & Tim Otomasi
 Perusahaan : PT SMARTEK SISTEM INOVASI
 Website    : http://www.smartek.co.id/
 
-Selamat menggunakan Omega MX System V9.0!
+Selamat menggunakan Omega MX System V9.1!

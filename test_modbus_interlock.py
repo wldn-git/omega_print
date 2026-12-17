@@ -388,6 +388,7 @@ class TestModbusInterlock(unittest.TestCase):
         self.app.is_listening1 = True
         self.app.is_listening2 = False
         self.app.printer_connected = True
+        self.app.modbus_connected = True
         self.app.modbus_role.set("Server (Opsi B: PLC TCPMDR/W)")
         self.app.modbus_mode.set("TCP")
         self.app.modbus.server_set_coil = MagicMock()

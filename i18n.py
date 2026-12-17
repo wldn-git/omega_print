@@ -250,6 +250,7 @@ TRANSLATIONS = {
         "dev_name_printer": "Printer Omega MX ({ip}:{port})",
         "dev_name_scanner1": "Scanner Keyence Sisi A ({ip}:{port})",
         "dev_name_scanner2": "Scanner Keyence Sisi B ({ip}:{port})",
+        "dev_name_modbus": "PLC / Modbus I/O ({target})",
 
         # --- File Loading, Checkpoint & Validation Popups ---
         "chk_detected_title": "Checkpoint Produksi Terdeteksi",
@@ -777,6 +778,7 @@ TRANSLATIONS = {
         "dev_name_printer": "Omega MX Printer ({ip}:{port})",
         "dev_name_scanner1": "Keyence Scanner Side A ({ip}:{port})",
         "dev_name_scanner2": "Keyence Scanner Side B ({ip}:{port})",
+        "dev_name_modbus": "PLC / Modbus I/O ({target})",
 
         # --- File Loading, Checkpoint & Validation Popups ---
         "chk_detected_title": "Production Checkpoint Detected",

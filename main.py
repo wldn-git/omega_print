@@ -491,6 +491,10 @@ class OmegaBatchApp:
         self.table_items_data = {}
         self.modbus_fail_count = 0
         self.modbus_alarm_active = False
+        self._modbus_ever_connected = False
+        self._manual_disconnect_modbus = False
+        self._modbus_server_plc_timeout = 5.0
+        self._interlock_caused_by_modbus_disconnect = False
         self._last_heartbeat_time = 0
         self._heartbeat_state = False
         self._last_conveyor_permissive = None
@@ -1186,12 +1190,12 @@ class OmegaBatchApp:
                     text=tr("lbl_connected") if printer_active else tr("lbl_disconnected"),
                     fg="#1e7e34" if printer_active else "#dc2626"
                 )
-            # Modbus
+            # Modbus / PLC (ver9.1: merah saat offline agar konsisten dengan Printer & Scanner)
+            mb_online = bool(getattr(self, 'modbus_connected', False) or is_sim)
+            col_m = "#10b981" if mb_online else "#ef4444"
             if hasattr(self, 'canvas_hw_m'):
-                col_m = "#10b981" if getattr(self, 'modbus_connected', False) else "#64748b"
                 self.canvas_hw_m.itemconfig(self.dot_hw_modbus, fill=col_m)
             elif hasattr(self, 'lbl_hw_modbus'):
-                col_m = "#10b981" if getattr(self, 'modbus_connected', False) else "#64748b"
                 self.lbl_hw_modbus.config(fg=col_m)
             # API Petani App (Printer Benderang)
             has_petani_creds = bool(
@@ -1290,6 +1294,20 @@ class OmegaBatchApp:
             ip = self.scanner2_ip.get().strip() or "192.168.100.101"
             port = self.scanner2_port.get().strip() or "9004"
             dev_name = tr("dev_name_scanner2", ip=ip, port=port)
+        elif device_type == "modbus":
+            mode = self.modbus_mode.get() if hasattr(self, 'modbus_mode') else "TCP"
+            role = self.modbus_role.get() if hasattr(self, 'modbus_role') else "Server"
+            if mode == "TCP" and role.startswith("Server"):
+                m_port = self.modbus_port.get().strip() if hasattr(self, 'modbus_port') else "502"
+                target_str = f"TCP Server Port {m_port}"
+            elif mode == "TCP":
+                m_ip = self.modbus_ip.get().strip() if hasattr(self, 'modbus_ip') else "192.168.100.111"
+                m_port = self.modbus_port.get().strip() if hasattr(self, 'modbus_port') else "502"
+                target_str = f"{m_ip}:{m_port}"
+            else:
+                m_com = self.modbus_com.get().strip() if hasattr(self, 'modbus_com') else "COM1"
+                target_str = f"RTU {m_com}"
+            dev_name = tr("dev_name_modbus", target=target_str)
         else:
             dev_name = f"Hardware ({device_type})"
 
@@ -1406,6 +1424,19 @@ class OmegaBatchApp:
                 threading.Thread(target=lambda: self.connect_scanner(1), daemon=True).start()
             elif device_type == "scanner2":
                 threading.Thread(target=lambda: self.connect_scanner(2), daemon=True).start()
+            elif device_type == "modbus":
+                self._manual_disconnect_modbus = False
+                if not getattr(self, 'is_io_running', False):
+                    self.toggle_io_monitoring()
+                else:
+                    mode = self.modbus_mode.get() if hasattr(self, 'modbus_mode') else "TCP"
+                    role = self.modbus_role.get() if hasattr(self, 'modbus_role') else "Server"
+                    if mode == "TCP" and not role.startswith("Server"):
+                        threading.Thread(target=self.test_modbus_tcp, daemon=True).start()
+                    elif mode != "TCP":
+                        threading.Thread(target=self.test_modbus_rtu, daemon=True).start()
+                    else:
+                        self.log_msg("[MODBUS] Menunggu koneksi/polling ulang dari PLC ke Modbus TCP Server...")
 
         btn_retry = tk.Button(
             btn_f, text=tr("btn_retry_connect"),
@@ -6266,6 +6297,15 @@ class OmegaBatchApp:
         if getattr(self, 'is_printing', False):
             return messagebox.showwarning("Sedang Berjalan", "Proses cetak batch sedang berlangsung!")
 
+        if getattr(self, 'modbus_alarm_active', False) and not getattr(self, 'panel_bypass_mode', False) and not self.check_is_simulation():
+            return messagebox.showwarning(
+                "PLC / Modbus I/O Terputus",
+                "Tidak dapat memulai cetak batch!\n\n"
+                "Koneksi ke PLC / Modbus I/O sedang terputus (Offline).\n"
+                "Periksa kabel LAN/Serial dan daya PLC hingga indikator Modbus I/O kembali HIJAU.",
+                parent=self.root
+            )
+
         if (getattr(self, 'interlock_alarm_active', False) or getattr(self, 'last_stop_btn_state', False)) and not getattr(self, 'panel_bypass_mode', False):
             return messagebox.showwarning(
                 "Interlock Safety Aktif",
@@ -6321,6 +6361,25 @@ class OmegaBatchApp:
                 if not self.require_admin_authorization("Mencetak TANPA Scanner (Mode Manual)", parent=self.root):
                     return
                 if not messagebox.askyesno("Peringatan", "Mencetak TANPA Scanner (Mode Manual). Lanjutkan?"): return
+
+        # Pre-flight Interlock PLC / Modbus I/O (ver9.1: setara dengan interlock Scanner)
+        if not self.check_is_simulation() and not getattr(self, 'panel_bypass_mode', False) and not getattr(self, 'modbus_connected', False):
+            if messagebox.askyesno(
+                "PLC / Modbus I/O Terputus",
+                "Koneksi ke PLC / Modbus I/O belum terhubung!\n\n"
+                "Tanpa koneksi PLC, sinyal Pusher Rejector (O0), PASS (O6), 3x FAILED (O5), dan E-Stop tidak akan berfungsi.\n\n"
+                "Aktifkan / hubungkan ulang Monitor Modbus I/O sekarang?",
+                parent=self.root
+            ):
+                self._manual_disconnect_modbus = False
+                if not getattr(self, 'is_io_running', False):
+                    self.toggle_io_monitoring()
+                return
+            else:
+                if not self.require_admin_authorization("Mencetak TANPA PLC / Modbus I/O (Mode Manual)", parent=self.root):
+                    return
+                if not messagebox.askyesno("Peringatan", "Mencetak TANPA koneksi PLC / Modbus I/O (Mode Manual). Lanjutkan?", parent=self.root):
+                    return
         
         if not messagebox.askyesno("Batch", confirm_msg) : return
 
@@ -6408,6 +6467,18 @@ class OmegaBatchApp:
             if getattr(self, 'is_resyncing_printer', False):
                 self.log_msg("[PERINGATAN] Proses Sinkronisasi Printer masih berlangsung. Harap tunggu hingga selesai.")
                 return
+            if getattr(self, 'modbus_alarm_active', False) and not getattr(self, 'panel_bypass_mode', False) and not self.check_is_simulation():
+                self.log_msg("[PERINGATAN] Komunikasi PLC / Modbus I/O masih terputus. Hubungkan PLC terlebih dahulu sebelum melanjutkan.")
+                if not self.require_admin_authorization("Peringatan PLC / Modbus I/O Terputus", parent=self.root):
+                    return
+                messagebox.showwarning(
+                    "PLC / Modbus I/O Terputus",
+                    "Tidak dapat melanjutkan batch!\n\n"
+                    "Koneksi ke PLC / Modbus I/O masih terputus (Offline).\n"
+                    "Periksa kabel jaringan/serial dan daya PLC hingga indikator Modbus I/O kembali HIJAU.",
+                    parent=self.root
+                )
+                return
             if getattr(self, 'interlock_alarm_active', False) and not getattr(self, 'panel_bypass_mode', False):
                 self.log_msg("[PERINGATAN] Sinyal Emergency Stop (DI 3) masih aktif di PLC. Lepaskan E-Stop terlebih dahulu sebelum melanjutkan.")
                 if not self.require_admin_authorization("Peringatan Emergency Stop Aktif (DI 3)", parent=self.root):
@@ -6481,6 +6552,15 @@ class OmegaBatchApp:
                         return
                     self._sync_conveyor_permissive()
                     messagebox.showwarning("Printer Terputus", "Printer Omega MX belum terhubung!\nHubungkan printer terlebih dahulu untuk melanjutkan batch.", parent=self.root)
+                    return
+
+                # 3. Cek PLC / Modbus I/O (ver9.1: setara dengan Printer & Scanner)
+                if not getattr(self, 'panel_bypass_mode', False) and not getattr(self, 'modbus_connected', False):
+                    self.log_msg("[PERINGATAN] PLC / Modbus I/O belum terhubung. Hubungkan PLC / Modbus terlebih dahulu sebelum melanjutkan batch.")
+                    if not self.require_admin_authorization("Peringatan PLC / Modbus I/O Terputus", parent=self.root):
+                        return
+                    self._sync_conveyor_permissive()
+                    messagebox.showwarning("PLC / Modbus I/O Terputus", "PLC / Modbus I/O belum terhubung!\nHubungkan PLC / Modbus terlebih dahulu untuk melanjutkan batch.", parent=self.root)
                     return
 
             # Tutup popup alarm hardware jika ada yang masih terbuka
@@ -10353,10 +10433,12 @@ class OmegaBatchApp:
             }
             self._mb_cfg_snapshot = cfg_snapshot
 
+            self._manual_disconnect_modbus = False
             self.is_io_running = True
             self.btn_io_connect.config(text=tr("btn_stop_io"))
             threading.Thread(target=self.io_monitor_loop, args=(cfg_snapshot,), daemon=True).start()
         else:
+            self._manual_disconnect_modbus = True
             self.is_io_running = False
             self.btn_io_connect.config(text=tr("btn_start_io"))
             # Matikan izin jalan konveyor saat I/O dimatikan
@@ -10377,6 +10459,8 @@ class OmegaBatchApp:
             # Tutup koneksi persistent Modbus agar port dilepas
             self.modbus.close_all()
             self.modbus_connected = False
+            self.modbus_alarm_active = False
+            self._dismiss_alarm_popup("modbus")
             self.update_hardware_indicators()
 
     def io_monitor_loop(self, cfg_snapshot=None):
@@ -10451,11 +10535,17 @@ class OmegaBatchApp:
                     self.modbus.server_set_coil(5, is_ng3x)
 
                     # 3. Baca DI 0..5 dari coils 10..15 (yang ditulis oleh Haiwell TCPMDW)
-                    success, di_bits, err = self.modbus.server_get_di_coils(start_address=10, count=6)
-                    if success:
+                    ok_di, di_bits, err = self.modbus.server_get_di_coils(start_address=10, count=6)
+                    if ok_di:
                         do_bits = [self.modbus.server_get_coil(i) for i in range(7)]
                     else:
                         do_bits = [False] * 7
+                    # ver9.1: Di mode Server, cek apakah PLC benar-benar aktif mengirim polling (anti 'palsu hijau')
+                    plc_timeout = float(getattr(self, '_modbus_server_plc_timeout', 5.0) or 5.0)
+                    plc_active = True if is_sim else self.modbus.is_plc_client_active(timeout_sec=plc_timeout)
+                    success = bool(ok_di and plc_active)
+                    if ok_di and not plc_active:
+                        err = f"Tidak ada aktivitas polling dari PLC ke Modbus TCP Server > {plc_timeout:.0f} dtk."
                 elif mode == "TCP":
                     success, di_bits, do_bits, err = self.modbus.read_io_tcp(
                         ip, port, slave, di_count=6, do_count=7
@@ -10466,12 +10556,31 @@ class OmegaBatchApp:
                     )
                     
                 if success:
+                    was_mb_alarm = getattr(self, 'modbus_alarm_active', False)
                     self.modbus_connected = True
+                    self._modbus_ever_connected = True
                     self.modbus_fail_count = 0
-                    if getattr(self, 'modbus_alarm_active', False):
+                    if was_mb_alarm:
                         self.modbus_alarm_active = False
-                        self.log_msg("[MODBUS] Komunikasi I/O Modbus pulih kembali normal.")
-                    self.update_hardware_indicators()
+                        self.log_msg("[MODBUS] Komunikasi PLC / Modbus I/O pulih kembali normal.")
+                        self.schedule_gui_callback(lambda: self._dismiss_alarm_popup("modbus"))
+                        if getattr(self, '_interlock_caused_by_modbus_disconnect', False):
+                            self._interlock_caused_by_modbus_disconnect = False
+                            is_estop_now = bool(di_bits[3]) if len(di_bits) > 3 else False
+                            if not is_estop_now:
+                                self.interlock_alarm_active = False
+                                def _restore_after_mb_ok():
+                                    if not getattr(self, 'is_printing', False):
+                                        if getattr(self, 'active_sys_status', '') == "ALARM":
+                                            self.set_system_status("READY")
+                                        self._restore_print_buttons()
+                                    else:
+                                        self._sync_pause_button_ui()
+                                    self._sync_conveyor_permissive()
+                                self.schedule_gui_callback(_restore_after_mb_ok)
+                    elif hasattr(self, '_active_alarm_dialogs') and "modbus" in self._active_alarm_dialogs:
+                        self.schedule_gui_callback(lambda: self._dismiss_alarm_popup("modbus"))
+                    self.schedule_gui_callback(self.update_hardware_indicators)
 
                     # Update LED di GUI (Harus via main thread / root.after)
                     try:
@@ -10565,17 +10674,28 @@ class OmegaBatchApp:
                 else:
                     self.modbus_fail_count += 1
                     if self.modbus_fail_count >= 3:
+                        was_connected = getattr(self, 'modbus_connected', False)
                         self.modbus_connected = False
-                        self.update_hardware_indicators()
-                        # Fail-Safe: Jika I/O terputus saat cetak, interlock safety & rejector tidak bisa dijamin!
-                        if getattr(self, 'is_printing', False) and not getattr(self, 'panel_bypass_mode', False) and not self.check_is_simulation():
-                            if not getattr(self, 'modbus_alarm_active', False):
-                                self.modbus_alarm_active = True
-                                self.interlock_alarm_active = True
-                                self.pause_requested = True
-                                self.log_msg(f"[ALARM KRITIS MODBUS] Komunikasi I/O terputus {self.modbus_fail_count}x berturut-turut ({err})! Batch otomatis di-PAUSE & Konveyor STOP (Fail-Safe).")
-                                self._sync_pause_button_ui()
-                                self._sync_conveyor_permissive()
+                        self.schedule_gui_callback(self.update_hardware_indicators)
+                        is_sim_fail = bool(cfg_snapshot.get('is_simulation', False))
+                        if not is_sim_fail and not getattr(self, '_manual_disconnect_modbus', False):
+                            # Fail-Safe (ver9.1): Respon setara Hardware Disconnect (Printer/Scanner)
+                            if getattr(self, 'is_printing', False) and not getattr(self, 'panel_bypass_mode', False):
+                                if not getattr(self, 'modbus_alarm_active', False):
+                                    self.modbus_alarm_active = True
+                                    self.interlock_alarm_active = True
+                                    self._interlock_caused_by_modbus_disconnect = True
+                                    self.pause_requested = True
+                                    self._clear_pending_dual_scan()
+                                    self.log_msg(f"[ALARM KRITIS MODBUS] Komunikasi PLC / Modbus I/O terputus {self.modbus_fail_count}x berturut-turut ({err})! Batch otomatis di-PAUSE & Konveyor STOP (Fail-Safe).")
+                                    self.schedule_gui_callback(self._sync_pause_button_ui)
+                                    self.schedule_gui_callback(self._sync_conveyor_permissive)
+                                    self.schedule_gui_callback(lambda: self.show_hardware_alarm_popup("modbus"))
+                            elif was_connected or getattr(self, '_modbus_ever_connected', False):
+                                if not getattr(self, 'modbus_alarm_active', False):
+                                    self.modbus_alarm_active = True
+                                    self.log_msg(f"[ALARM MODBUS] Koneksi ke PLC / Modbus I/O Terputus! ({err})")
+                                    self.schedule_gui_callback(lambda: self.show_hardware_alarm_popup("modbus"))
                     print(f"[MODBUS] {err}")
             except Exception as e:
                 print(f"[MODBUS LOOP EXCEPTION] {e}")

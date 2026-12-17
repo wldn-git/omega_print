@@ -14,6 +14,34 @@ class ModbusController:
         self._coil_lock_mutex = threading.Lock()
         self._tcp_server = None
         self._tcp_server_running = False
+        self._last_plc_activity_ts = 0.0
+        self._last_plc_client_ip = ""
+
+    def _mark_plc_activity(self, srv_info=None):
+        """Catat timestamp aktivitas terakhir dari klien PLC pada mode TCP Server (ver9.1)."""
+        self._last_plc_activity_ts = time.time()
+        try:
+            cli = getattr(srv_info, 'client', None)
+            addr = getattr(cli, 'address', '') if cli is not None else ''
+            if addr:
+                self._last_plc_client_ip = str(addr)
+        except Exception:
+            pass
+
+    def is_plc_client_active(self, timeout_sec: float = 5.0) -> bool:
+        """
+        True hanya jika Modbus TCP Server aktif DAN ada transaksi baca/tulis dari PLC
+        dalam jendela timeout_sec detik terakhir (ver9.1 - anti 'palsu hijau').
+        """
+        if not self.is_tcp_server_running():
+            return False
+        last_ts = float(getattr(self, '_last_plc_activity_ts', 0.0) or 0.0)
+        if last_ts <= 0.0:
+            return False
+        return (time.time() - last_ts) <= max(0.5, float(timeout_sec))
+
+    def get_last_plc_client_ip(self) -> str:
+        return str(getattr(self, '_last_plc_client_ip', '') or '')
 
     def _get_coil_lock(self, address):
         with self._coil_lock_mutex:
@@ -51,6 +79,8 @@ class ModbusController:
                     pass
                 self._tcp_server = None
                 self._tcp_server_running = False
+                self._last_plc_activity_ts = 0.0
+                self._last_plc_client_ip = ""
 
     def _get_tcp_client(self, ip, port):
         """Mendapatkan atau menginisiasi koneksi persistent Modbus TCP"""
@@ -276,8 +306,40 @@ class ModbusController:
             if getattr(self, '_tcp_server', None) is not None and getattr(self._tcp_server, 'is_run', False):
                 return True, f"Modbus TCP Server sudah berjalan di port {port}"
             try:
-                from pyModbusTCP.server import ModbusServer
-                self._tcp_server = ModbusServer(host=str(host), port=int(port), no_block=True)
+                from pyModbusTCP.server import ModbusServer, DataBank, DataHandler
+
+                controller_ref = self
+
+                class _ActivityTrackingDataHandler(DataHandler):
+                    def read_coils(self, address, count, srv_info):
+                        controller_ref._mark_plc_activity(srv_info)
+                        return super().read_coils(address, count, srv_info)
+
+                    def read_d_inputs(self, address, count, srv_info):
+                        controller_ref._mark_plc_activity(srv_info)
+                        return super().read_d_inputs(address, count, srv_info)
+
+                    def read_h_regs(self, address, count, srv_info):
+                        controller_ref._mark_plc_activity(srv_info)
+                        return super().read_h_regs(address, count, srv_info)
+
+                    def read_i_regs(self, address, count, srv_info):
+                        controller_ref._mark_plc_activity(srv_info)
+                        return super().read_i_regs(address, count, srv_info)
+
+                    def write_coils(self, address, bits_l, srv_info):
+                        controller_ref._mark_plc_activity(srv_info)
+                        return super().write_coils(address, bits_l, srv_info)
+
+                    def write_h_regs(self, address, words_l, srv_info):
+                        controller_ref._mark_plc_activity(srv_info)
+                        return super().write_h_regs(address, words_l, srv_info)
+
+                db = DataBank()
+                hdl = _ActivityTrackingDataHandler(data_bank=db)
+                self._last_plc_activity_ts = 0.0
+                self._last_plc_client_ip = ""
+                self._tcp_server = ModbusServer(host=str(host), port=int(port), no_block=True, data_hdl=hdl)
                 self._tcp_server.start()
                 if getattr(self._tcp_server, 'is_run', False):
                     # Inisialisasi 50 coil: 0-9 untuk DO (PC->PLC), 10-19 untuk DI (PLC->PC)
@@ -298,6 +360,8 @@ class ModbusController:
                     pass
                 self._tcp_server = None
                 self._tcp_server_running = False
+                self._last_plc_activity_ts = 0.0
+                self._last_plc_client_ip = ""
 
     def is_tcp_server_running(self):
         return getattr(self, '_tcp_server_running', False) and self._tcp_server is not None and getattr(self._tcp_server, 'is_run', False)
